@@ -202,7 +202,7 @@ class AudioPipelineRetryTests(unittest.TestCase):
 
         self.assertEqual(encode.call_count, 2)
         self.assertEqual(encode.call_args_list[0].kwargs.get("attenuation_db", 0), 0)
-        self.assertAlmostEqual(encode.call_args_list[1].kwargs["attenuation_db"], 0.7, places=3)
+        self.assertAlmostEqual(encode.call_args_list[1].kwargs["attenuation_db"], 0.8, places=3)
         self.assertEqual(profile, final_profile)
 
     def test_reencodes_when_loudness_drift_exceeds_tolerance(self):

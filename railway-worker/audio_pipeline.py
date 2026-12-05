@@ -30,7 +30,10 @@ AUDIO_TARGET_LRA = 11.0
 AUDIO_TARGET_SAMPLE_RATE = 48_000
 AUDIO_TARGET_CHANNELS = 2
 AUDIO_LOUDNESS_TOLERANCE = 0.5
-AUDIO_OVERSHOOT_MARGIN_DB = 0.1
+# Opus can reintroduce a small true-peak overshoot after attenuation. A 0.2 dB
+# margin keeps the one allowed corrective encode inside the -2 dBTP contract
+# without pushing compliant material outside the -18 +/- 0.5 LUFS window.
+AUDIO_OVERSHOOT_MARGIN_DB = 0.2
 
 
 def _run(command: list[str], timeout: int) -> subprocess.CompletedProcess[str]:
