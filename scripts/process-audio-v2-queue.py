@@ -209,15 +209,26 @@ def upload_prepared_audio(path: str, prepared: dict[str, Any]) -> None:
     upload_url = str(prepared.get("upload_url") or "")
     if not upload_url:
         raise RuntimeError("AUDIO_REMEDIATION_UPLOAD_URL_MISSING")
-    with open(path, "rb") as audio:
-        response = requests.put(
-            upload_url,
-            data=audio,
-            headers=prepared.get("required_headers") or {},
-            timeout=600,
-        )
-    if not response.ok:
-        raise RuntimeError(f"R2_UPLOAD_FAILED:{response.status_code}")
+    last_error = "R2_UPLOAD_FAILED"
+    for attempt in range(3):
+        try:
+            with open(path, "rb") as audio:
+                response = requests.put(
+                    upload_url,
+                    data=audio,
+                    headers=prepared.get("required_headers") or {},
+                    timeout=600,
+                )
+            if response.ok:
+                return
+            last_error = f"R2_UPLOAD_FAILED:{response.status_code}"
+            if response.status_code < 500 and response.status_code != 429:
+                break
+        except requests.RequestException as exc:
+            last_error = f"R2_UPLOAD_FAILED:{type(exc).__name__}"
+        if attempt < 2:
+            time.sleep(2 ** attempt)
+    raise RuntimeError(last_error)
 
 
 def verify_public_object(public_url: str, size: int, mime: str) -> None:
