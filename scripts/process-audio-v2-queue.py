@@ -196,7 +196,9 @@ def call_upload_function(payload: dict[str, Any]) -> dict[str, Any]:
     except ValueError:
         body = {}
     if not response.ok:
-        error = str(body.get("error") or f"HTTP_{response.status_code}")[:200]
+        code = str(body.get("error") or f"HTTP_{response.status_code}")[:100]
+        diagnostic = str(body.get("diagnostic") or "").replace("\r", " ").replace("\n", " ")[:500]
+        error = f"{code}:{diagnostic}" if diagnostic else code
         raise RuntimeError(error)
     if not isinstance(body, dict):
         raise RuntimeError("MUSIC_UPLOAD_INVALID_RESPONSE")

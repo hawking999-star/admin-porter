@@ -140,6 +140,14 @@ function publicError(error: unknown) {
     "music_upload_session_already_used",
     "music_upload_session_expired",
     "music_upload_size_mismatch",
+    "audio_remediation_not_found",
+    "audio_remediation_hash_invalid",
+    "audio_remediation_format_invalid",
+    "audio_remediation_size_invalid",
+    "audio_remediation_key_invalid",
+    "audio_remediation_profile_invalid",
+    "audio_remediation_not_processing",
+    "audio_remediation_track_unavailable",
     "R2_STORAGE_CAPACITY_LIMIT",
     "PRINCIPAL_TRACK_LIMIT_REACHED",
     "fora_do_escopo_da_unidade",
@@ -153,6 +161,11 @@ function publicDiagnostic(error: unknown) {
   const name = error instanceof Error ? error.name : "Error";
   const message = error instanceof Error ? error.message : String(error ?? "");
   return `${name}: ${message}`.replace(/[\r\n]+/g, " ").slice(0, 500);
+}
+
+function databaseError(error: { message?: string; code?: string } | null, fallback: string) {
+  if (!error) return new Error(fallback);
+  return new Error(error.message?.trim() || error.code?.trim() || fallback);
 }
 
 function statusForCode(code: string) {
@@ -369,7 +382,7 @@ async function remediationPrepare(req: Request, body: RemediationPrepareBody, or
   await assertR2Capacity(sizeBytes);
   const service = serviceClient();
   const { data: claim, error } = await service.rpc("worker_claim_audio_remediation", { p_queue_id: queueId });
-  if (error) throw error;
+  if (error) throw databaseError(error, "audio_remediation_not_found");
   if (claim?.already_completed) return response(origin, { status: "already_completed", ...claim }, 200);
   const objectKey = `tracks/audio-v2/${claim.track_id}/${sha256}.${extension}`;
   const uploadUrl = await getSignedUrl(r2Client(), new PutObjectCommand({
@@ -414,7 +427,7 @@ async function remediationComplete(req: Request, body: RemediationCompleteBody, 
     p_size_bytes: sizeBytes,
     p_audio_profile: body.audio_profile ?? {},
   });
-  if (error) throw error;
+  if (error) throw databaseError(error, "audio_remediation_profile_invalid");
   return response(origin, { status: "completed", ...data }, 200);
 }
 
@@ -425,7 +438,10 @@ async function remediationCleanup(req: Request, body: RemediationCleanupBody, or
   const service = serviceClient();
   const { data: rows, error } = await service.from("audio_replaced_object_deletions")
     .select("id,storage_object_key,status,attempts").eq("id", deletionId).limit(1);
-  if (error || !rows?.length) throw error ?? new Error("audio_remediation_deletion_not_found");
+  if (error || !rows?.length) {
+    throw error ? databaseError(error, "audio_remediation_deletion_not_found") :
+      new Error("audio_remediation_deletion_not_found");
+  }
   const item = rows[0];
   if (item.status === "deleted" || item.status === "cancelled") {
     return response(origin, { status: item.status, idempotent: true }, 200);
