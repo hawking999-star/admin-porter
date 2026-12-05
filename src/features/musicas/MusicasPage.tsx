@@ -32,6 +32,10 @@ import {
   History,
   ChevronDown,
   HardDrive,
+  Activity,
+  Cloud,
+  ServerCog,
+  Database,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { unitLabel } from "@/lib/unit-label";
@@ -78,6 +82,12 @@ import {
   renameMusicPlaylist,
   queueOrphanedMusicDeletions,
   retryMusicStorageDeletionJobs,
+  listAudioProcessingTracks,
+  enqueueAudioReprocess,
+  enqueueAudioRevision3Batch,
+  getPlaylistPolicy,
+  setPlaylistPolicy,
+  clearPlaylistPolicyOverride,
   reimportPlaylistRequest,
   retryPlaylistImport,
   uploadPlaylistRequestItem,
@@ -92,10 +102,14 @@ import {
   type MusicStorageOverview,
   type MusicStorageDeletionJob,
   type OrphanedMusicTrack,
+  type AudioProcessingTrack,
   type Playlist,
   type PlaylistAdminNote,
   type PlaylistRequestDetailItem,
 } from "./queries";
+import { useAuth } from "@/features/auth/AuthProvider";
+import { getIntegrationStatus } from "@/features/integracao/queries";
+import { listUnits } from "@/features/condominios/queries";
 import { ExportCsvButton, PaginationFooter, PeriodFilter, StatCard, ErrorState, RetryButton } from "@/components/shared";
 import type { CsvColumn } from "@/lib/csv";
 import { buildPeriodRange, todayInput, type PeriodPreset } from "@/lib/period";
@@ -193,6 +207,7 @@ function generalStatusLabel(status: string | null | undefined) {
     partially_completed: "Parcialmente concluída",
     completed: "Concluída",
     rejected: "Rejeitada",
+    superseded: "Substituída",
     failed: "Falha geral",
   }[status ?? ""] ?? status ?? "—";
 }
@@ -664,6 +679,8 @@ function readLegacyPlaylistNotes(): Record<string, string> {
 
 export function MusicasPage() {
   const qc = useQueryClient();
+  const { adminUser } = useAuth();
+  const canReprocessAudio = adminUser?.role === "superadmin";
   const [searchParams, setSearchParams] = useSearchParams();
   const requestedStatus = searchParams.get("status");
   const requestedPeriod = searchParams.get("period");
@@ -674,11 +691,15 @@ export function MusicasPage() {
     ? requestedPeriod as PeriodPreset
     : "7d";
   const requestedArea = searchParams.get("area");
-  const [activeArea, setActiveArea] = useState<"requests" | "library" | "storage">(
-    requestedArea === "library" || requestedArea === "storage" ? requestedArea : "requests",
+  const [activeArea, setActiveArea] = useState<"requests" | "library" | "processing" | "storage">(
+    requestedArea === "library" || requestedArea === "processing" || requestedArea === "storage" ? requestedArea : "requests",
   );
   const [search, setSearch] = useState(searchParams.get("q") ?? "");
   const [librarySearch, setLibrarySearch] = useState("");
+  const [processingSearch, setProcessingSearch] = useState("");
+  const [processingStatus, setProcessingStatus] = useState("all");
+  const [processingPage, setProcessingPage] = useState(1);
+  const [processingPageSize, setProcessingPageSize] = useState(25);
   const [requestsPage, setRequestsPage] = useState(1);
   const [libraryPage, setLibraryPage] = useState(1);
   const [requestsPageSize, setRequestsPageSize] = useState(25);
@@ -692,6 +713,7 @@ export function MusicasPage() {
   const [operatorRequestFilter, setOperatorRequestFilter] = useState<string | null>(null);
   const debouncedSearch = useDebounce(search, 350);
   const debouncedLibrarySearch = useDebounce(librarySearch, 350);
+  const debouncedProcessingSearch = useDebounce(processingSearch, 350);
   const requestPeriodRange = useMemo(
     () => {
       const range = buildPeriodRange(dateFilter, customFrom, customTo);
@@ -786,6 +808,10 @@ export function MusicasPage() {
     setLibraryPage(1);
   }, [debouncedLibrarySearch]);
 
+  useEffect(() => {
+    setProcessingPage(1);
+  }, [debouncedProcessingSearch, processingStatus]);
+
   const { data, isLoading, isError, error, refetch, isFetching } = useQuery({
     queryKey: [
       "playlists",
@@ -872,6 +898,26 @@ export function MusicasPage() {
     enabled: activeArea === "storage",
     refetchInterval: (query) => (query.state.data?.length ?? 0) > 0 ? 5000 : false,
   });
+  const audioProcessingQuery = useQuery({
+    queryKey: ["audio-processing-v2", processingPage, processingPageSize, debouncedProcessingSearch, processingStatus],
+    queryFn: () => listAudioProcessingTracks({
+      page: processingPage,
+      pageSize: processingPageSize,
+      search: debouncedProcessingSearch,
+      status: processingStatus,
+    }),
+    staleTime: 15_000,
+    placeholderData: keepPreviousData,
+    enabled: activeArea === "processing",
+    refetchInterval: (query) => query.state.data?.rows.some((row) => ["queued", "processing"].includes(row.queue_status)) ? 5000 : false,
+  });
+  const processingHealthQuery = useQuery({
+    queryKey: ["integration-status"],
+    queryFn: getIntegrationStatus,
+    staleTime: 15_000,
+    enabled: activeArea === "processing",
+    refetchInterval: 60_000,
+  });
   const playlistNotesQuery = useQuery({
     queryKey: ["playlist-admin-notes", detailId],
     queryFn: () => listPlaylistAdminNotes(detailId!),
@@ -957,6 +1003,32 @@ export function MusicasPage() {
     onError: (err: unknown) => {
       toast.error("Não foi possível reenfileirar as exclusões", { description: errorMessage(err) });
     },
+  });
+  const audioReprocessMutation = useMutation({
+    mutationFn: enqueueAudioReprocess,
+    onSuccess: (result) => {
+      void qc.invalidateQueries({ queryKey: ["audio-processing-v2"] });
+      toast.success(result.queued ? "Faixa enviada para reprocessamento audio-v2" : "Faixa preservada e marcada como pendente");
+    },
+    onError: (err: unknown) => toast.error("Não foi possível reprocessar a faixa", { description: errorMessage(err) }),
+  });
+  const audioBatchMutation = useMutation({
+    mutationFn: enqueueAudioRevision3Batch,
+    onSuccess: (result) => {
+      void qc.invalidateQueries({ queryKey: ["audio-processing-v2"] });
+      if (result.status === "waiting_cleanup") {
+        toast.info("Aguardando a fila de exclusão esvaziar", {
+          description: `${result.pending_deletions ?? 0} objeto(s) antigo(s) ainda aguardam limpeza segura.`,
+        });
+      } else if (result.status === "waiting_batch") {
+        toast.info("O lote atual ainda está em processamento", {
+          description: `${result.active_remediations ?? 0} faixa(s) continuam ativas.`,
+        });
+      } else {
+        toast.success(`${result.queued} faixa(s) adicionada(s) ao lote da revisão 3`);
+      }
+    },
+    onError: (err: unknown) => toast.error("Não foi possível iniciar o lote", { description: errorMessage(err) }),
   });
 
   const mutation = useMutation({
@@ -1091,8 +1163,8 @@ export function MusicasPage() {
       setLibraryUploadTarget(null);
       setLibraryUploadFiles([]);
       setLibraryUploadRightsConfirmed(false);
-      toast.success(`${queued} arquivo(s) enviado(s) para validação`, {
-        description: "A biblioteca será atualizada automaticamente quando o worker concluir.",
+      toast.success("Enviado para processamento", {
+        description: `${queued} arquivo(s) entrou(aram) na fila. A biblioteca será atualizada automaticamente quando o worker concluir.`,
       });
     },
     onError: (err: unknown) => {
@@ -1150,7 +1222,9 @@ export function MusicasPage() {
     ? isFetching
     : activeArea === "library"
       ? libraryQuery.isFetching
-      : storageOverviewQuery.isFetching || orphanedTracksQuery.isFetching || storageDeletionJobsQuery.isFetching;
+      : activeArea === "processing"
+        ? audioProcessingQuery.isFetching || processingHealthQuery.isFetching
+        : storageOverviewQuery.isFetching || orphanedTracksQuery.isFetching || storageDeletionJobsQuery.isFetching;
   const refreshActiveArea = () => {
     if (activeArea === "requests") {
       void refetch();
@@ -1158,6 +1232,11 @@ export function MusicasPage() {
     }
     if (activeArea === "library") {
       void libraryQuery.refetch();
+      return;
+    }
+    if (activeArea === "processing") {
+      void audioProcessingQuery.refetch();
+      void processingHealthQuery.refetch();
       return;
     }
     void storageOverviewQuery.refetch();
@@ -1224,6 +1303,13 @@ export function MusicasPage() {
           onClick={() => setActiveArea("library")}
         >
           Biblioteca dos Operadores
+        </AreaButton>
+        <AreaButton
+          active={activeArea === "processing"}
+          icon={<Activity className="h-4 w-4" />}
+          onClick={() => setActiveArea("processing")}
+        >
+          Processamento
         </AreaButton>
         <AreaButton
           active={activeArea === "storage"}
@@ -1445,6 +1531,29 @@ export function MusicasPage() {
           }}
         />
         </>
+      ) : activeArea === "processing" ? (
+        <AudioProcessingSection
+          tracks={audioProcessingQuery.data?.rows ?? []}
+          total={audioProcessingQuery.data?.total ?? 0}
+          health={processingHealthQuery.data ?? null}
+          search={processingSearch}
+          status={processingStatus}
+          page={processingPage}
+          pageSize={processingPageSize}
+          loading={audioProcessingQuery.isLoading || processingHealthQuery.isLoading}
+          error={(audioProcessingQuery.error ?? processingHealthQuery.error) as Error | null}
+          refreshing={audioProcessingQuery.isFetching || processingHealthQuery.isFetching}
+          reprocessing={audioReprocessMutation.isPending}
+          batching={audioBatchMutation.isPending}
+          canReprocess={canReprocessAudio}
+          onSearchChange={setProcessingSearch}
+          onStatusChange={setProcessingStatus}
+          onPageChange={setProcessingPage}
+          onPageSizeChange={(value) => { setProcessingPageSize(value); setProcessingPage(1); }}
+          onRefresh={refreshActiveArea}
+          onReprocess={(trackId) => audioReprocessMutation.mutate(trackId)}
+          onBatch={(limit) => audioBatchMutation.mutate(limit)}
+        />
       ) : (
         <MusicStorageSection
           overview={storageOverviewQuery.data ?? null}
@@ -1566,22 +1675,22 @@ export function MusicasPage() {
           <DialogHeader>
             <DialogTitle>Enviar músicas para {libraryUploadTarget?.name ?? "a playlist"}</DialogTitle>
             <DialogDescription>
-              Selecione vários arquivos MP3, M4A/AAC, OGG ou WAV. Cada arquivo pode ter até 50 MB e 16 minutos; o worker valida e converte para MP3 128 kbps.
+              Selecione arquivos MP3, M4A/AAC, OGG/Opus, WebM, WAV ou FLAC. Cada arquivo pode ter até 40 MB e 16 minutos; o worker padroniza em Opus VBR 192 kbps, 48 kHz, estéreo, −18 LUFS e −2 dBTP.
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-4 py-2">
             <Input
               type="file"
               multiple
-              accept=".mp3,.m4a,.aac,.ogg,.wav,audio/mpeg,audio/mp4,audio/aac,audio/ogg,audio/wav"
+              accept=".mp3,.m4a,.aac,.ogg,.opus,.webm,.wav,.flac,audio/mpeg,audio/mp4,audio/aac,audio/ogg,audio/webm,audio/wav,audio/flac"
               disabled={libraryUploadMutation.isPending}
               onChange={(event) => {
                 const files = Array.from(event.target.files ?? []);
-                const oversized = files.find((file) => file.size > 50 * 1024 * 1024);
+                const oversized = files.find((file) => file.size > 40 * 1024 * 1024);
                 if (oversized) {
                   event.target.value = "";
                   setLibraryUploadFiles([]);
-                  toast.error(`${oversized.name} ultrapassa 50 MB`);
+                  toast.error(`${oversized.name} ultrapassa 40 MB`);
                   return;
                 }
                 setLibraryUploadFiles(files);
@@ -1889,6 +1998,252 @@ function formatBytes(value: number) {
     index += 1;
   }
   return `${size.toLocaleString("pt-BR", { maximumFractionDigits: 1 })} ${units[index]}`;
+}
+
+const AUDIO_PROCESSING_STATUS: Record<string, string> = {
+  queued: "Na fila",
+  processing: "Processando",
+  validated: "Validado",
+  legacy_reviewed: "Legado revisado",
+  failed: "Falhou",
+  pending: "Pendente",
+};
+
+export function PlaylistPolicyCard() {
+  const qc = useQueryClient();
+  const { adminUser } = useAuth();
+  const [policyParams, setPolicyParams] = useSearchParams();
+  const [unitId, setUnitId] = useState(() => policyParams.get("policy_unit") || "global");
+  const [principal, setPrincipal] = useState("220");
+  const [secondary, setSecondary] = useState("2");
+  const unitsQuery = useQuery({
+    queryKey: ["playlist-policy-units"],
+    queryFn: () => listUnits({ page: 1, pageSize: 1000, active: "active" }),
+    staleTime: 60_000,
+  });
+  const policyQuery = useQuery({
+    queryKey: ["playlist-policy", unitId],
+    queryFn: () => getPlaylistPolicy(unitId === "global" ? null : unitId),
+    staleTime: 30_000,
+  });
+  const [policyDirty, setPolicyDirty] = useState(false);
+  useEffect(() => {
+    if (!policyQuery.data || policyDirty) return;
+    setPrincipal(String(policyQuery.data.effective_policy.principal_track_limit));
+    setSecondary(String(policyQuery.data.effective_policy.secondary_playlist_limit));
+  }, [policyQuery.data, policyDirty]);
+  const saveMutation = useMutation({
+    mutationFn: async () => {
+      const scope = unitId === "global" ? null : unitId;
+      const expectedPrincipal = Number(principal), expectedSecondary = Number(secondary);
+      await setPlaylistPolicy({ unitId: scope, principalTrackLimit: expectedPrincipal,
+        secondaryPlaylistLimit: expectedSecondary });
+      const saved = await getPlaylistPolicy(scope);
+      if (saved.effective_policy.principal_track_limit !== expectedPrincipal ||
+          saved.effective_policy.secondary_playlist_limit !== expectedSecondary) {
+        throw new Error("A leitura após salvar não confirmou os limites. Seus valores foram mantidos para tentar novamente.");
+      }
+      return saved;
+    },
+    onSuccess: async (saved) => {
+      qc.setQueryData(["playlist-policy", unitId], saved);
+      setPrincipal(String(saved.effective_policy.principal_track_limit));
+      setSecondary(String(saved.effective_policy.secondary_playlist_limit));
+      setPolicyDirty(false);
+      await qc.invalidateQueries({ queryKey: ["playlist-policy"] });
+      toast.success("Política de playlists atualizada");
+    },
+    onError: (error: unknown) => toast.error("Não foi possível atualizar a política", { description: errorMessage(error) }),
+  });
+  const clearMutation = useMutation({
+    mutationFn: async () => {
+      await clearPlaylistPolicyOverride(unitId);
+      const saved = await getPlaylistPolicy(unitId);
+      if (saved.unit_override !== null) throw new Error("A remoção da exceção não foi confirmada. Tente novamente.");
+      return saved;
+    },
+    onSuccess: async (saved) => {
+      qc.setQueryData(["playlist-policy", unitId], saved);
+      setPolicyDirty(false);
+      await qc.invalidateQueries({ queryKey: ["playlist-policy"] });
+      toast.success("A unidade voltou a usar a regra global");
+    },
+    onError: (error: unknown) => toast.error("Não foi possível remover a exceção", { description: errorMessage(error) }),
+  });
+  const canEdit = adminUser?.role === "superadmin" && policyQuery.data?.can_edit === true;
+  const valid = Number.isInteger(Number(principal)) && Number(principal) >= 1 && Number(principal) <= 400
+    && Number.isInteger(Number(secondary)) && Number(secondary) >= 0 && Number(secondary) <= 10;
+  return (
+    <Card className="p-5 shadow-sm">
+      <div className="flex flex-col gap-4 xl:flex-row xl:items-end">
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <h3 className="font-semibold">Política de playlists</h3>
+            <span className="rounded-full bg-muted px-2 py-0.5 text-[11px] text-muted-foreground">
+              {policyQuery.data?.effective_policy.source === "unit" ? "Exceção da unidade" : "Regra global"}
+            </span>
+          </div>
+          <p className="mt-1 text-sm text-muted-foreground">O App recebe estes limites no catálogo. Playlists acima do novo limite continuam tocando, mas não aceitam novas inclusões.</p>
+        </div>
+        <label className="grid gap-1 text-xs text-muted-foreground">
+          Escopo
+          <select className="h-10 min-w-64 rounded-md border border-input bg-background px-3 text-sm text-foreground" value={unitId} disabled={saveMutation.isPending || clearMutation.isPending} onChange={(event) => {
+            const nextUnit = event.target.value;
+            setPolicyDirty(false);
+            setUnitId(nextUnit);
+            setPolicyParams((current) => {
+              const next = new URLSearchParams(current);
+              if (nextUnit === "global") next.delete("policy_unit");
+              else next.set("policy_unit", nextUnit);
+              return next;
+            }, { replace: true });
+          }}>
+            <option value="global">Global (todas as unidades)</option>
+            {(unitsQuery.data?.rows ?? []).map((unit) => <option key={unit.id} value={unit.id}>{unit.name}</option>)}
+          </select>
+        </label>
+        <label className="grid gap-1 text-xs text-muted-foreground">
+          Músicas na Principal
+          <Input type="number" min={1} max={400} value={principal} onChange={(event) => { setPolicyDirty(true); setPrincipal(event.target.value); }} className="w-40" disabled={!canEdit || saveMutation.isPending || clearMutation.isPending || policyQuery.isLoading} />
+        </label>
+        <label className="grid gap-1 text-xs text-muted-foreground">
+          Playlists secundárias
+          <Input type="number" min={0} max={10} value={secondary} onChange={(event) => { setPolicyDirty(true); setSecondary(event.target.value); }} className="w-40" disabled={!canEdit || saveMutation.isPending || clearMutation.isPending || policyQuery.isLoading} />
+        </label>
+        {canEdit ? <div className="flex gap-2">
+          {unitId !== "global" && policyQuery.data?.unit_override ? <Button variant="outline" onClick={() => clearMutation.mutate()} disabled={clearMutation.isPending || saveMutation.isPending}>Usar global</Button> : null}
+          <Button onClick={() => saveMutation.mutate()} disabled={!valid || saveMutation.isPending || clearMutation.isPending || policyQuery.isLoading || policyQuery.isError}><Save className="h-4 w-4" /> {saveMutation.isPending ? "Confirmando…" : "Salvar"}</Button>
+        </div> : <span className="pb-2 text-xs text-muted-foreground">Somente Super Admin edita</span>}
+      </div>
+      <p className="mt-3 text-xs text-muted-foreground">Limites técnicos fixos: 400 faixas por cópia, 10 secundárias, 960 segundos e 40 MiB por arquivo.</p>
+      {policyQuery.isError ? <p role="alert" className="mt-2 text-sm text-destructive">Não foi possível carregar a política. Atualize a página para tentar novamente.</p> : null}
+    </Card>
+  );
+}
+
+function AudioProcessingSection({
+  tracks, total, health, search, status, page, pageSize, loading, error, refreshing,
+  reprocessing, batching, canReprocess, onSearchChange, onStatusChange, onPageChange,
+  onPageSizeChange, onRefresh, onReprocess, onBatch,
+}: {
+  tracks: AudioProcessingTrack[];
+  total: number;
+  health: Awaited<ReturnType<typeof getIntegrationStatus>> | null;
+  search: string;
+  status: string;
+  page: number;
+  pageSize: number;
+  loading: boolean;
+  error: Error | null;
+  refreshing: boolean;
+  reprocessing: boolean;
+  batching: boolean;
+  canReprocess: boolean;
+  onSearchChange: (value: string) => void;
+  onStatusChange: (value: string) => void;
+  onPageChange: (value: number) => void;
+  onPageSizeChange: (value: number) => void;
+  onRefresh: () => void;
+  onReprocess: (trackId: string) => void;
+  onBatch: (limit: 10 | 25) => void;
+}) {
+  const provider = health?.music_import?.provider;
+  const statusOptions = ["all", "queued", "processing", "validated", "legacy_reviewed", "failed", "pending"];
+  return (
+    <div className="space-y-5">
+      <div className="flex flex-col gap-3 md:flex-row md:items-start md:justify-between">
+        <div>
+          <h2 className="font-display text-lg font-semibold">Processamento de áudio</h2>
+          <p className="text-sm text-muted-foreground">Fila audio-v2, qualidade técnica e troca atômica dos arquivos em produção.</p>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          {canReprocess ? <>
+            <Button variant="outline" size="sm" onClick={() => onBatch(10)} disabled={batching || reprocessing}>
+              {batching ? <Loader2 className="h-4 w-4 animate-spin" /> : <Music className="h-4 w-4" />} Canário (10)
+            </Button>
+            <Button variant="outline" size="sm" onClick={() => onBatch(25)} disabled={batching || reprocessing}>
+              Lote (25)
+            </Button>
+          </> : null}
+          <Button variant="outline" size="sm" onClick={onRefresh} disabled={refreshing}>
+            <RefreshCw className={cn("h-4 w-4", refreshing && "animate-spin")} /> Atualizar
+          </Button>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
+        <StatCard icon={<ServerCog className="h-5 w-5" />} iconClassName={health?.worker?.state === "healthy" ? "bg-success/25 text-success-foreground" : "bg-warning/20 text-warning-foreground"} label="Worker" value={health?.worker?.state === "healthy" ? "Online" : health?.worker?.state ?? "Verificando"} hint={health?.worker?.last_seen_at ? `Heartbeat ${relOrDate(health.worker.last_seen_at)}` : "Sem heartbeat"} loading={loading} />
+        <StatCard icon={<Activity className="h-5 w-5" />} iconClassName={provider?.status === "healthy" ? "bg-success/25 text-success-foreground" : "bg-warning/20 text-warning-foreground"} label="Fornecedor" value={provider?.status ?? "Verificando"} hint={provider?.error_message ?? "YouTube e resolução de fontes"} loading={loading} />
+        <StatCard icon={<Cloud className="h-5 w-5" />} iconClassName={health?.r2?.state === "healthy" ? "bg-success/25 text-success-foreground" : "bg-warning/20 text-warning-foreground"} label="Cloudflare R2" value={health?.r2?.state ?? "Verificando"} hint={health?.r2?.message ?? "Armazenamento dos arquivos"} loading={loading} />
+        <StatCard icon={<Database className="h-5 w-5" />} iconClassName={health?.database_connected ? "bg-success/25 text-success-foreground" : "bg-warning/20 text-warning-foreground"} label="Gateway/API" value={health?.database_connected ? "Conectado" : "Verificando"} hint="Contrato autenticado do processamento" loading={loading} />
+      </div>
+
+      <PlaylistPolicyCard />
+
+      <Card className="overflow-hidden shadow-sm">
+        <div className="space-y-3 border-b border-border p-4">
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="relative min-w-64 flex-1">
+              <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+              <Input value={search} onChange={(event) => onSearchChange(event.target.value)} placeholder="Buscar música ou artista..." className="pl-9" />
+            </div>
+            <span className="text-sm text-muted-foreground">{total} faixas</span>
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            {statusOptions.map((option) => (
+              <FilterChip key={option} active={status === option} onClick={() => onStatusChange(option)}>
+                {option === "all" ? "Todos" : AUDIO_PROCESSING_STATUS[option]}
+              </FilterChip>
+            ))}
+          </div>
+        </div>
+
+        {error ? (
+          <ErrorState title="Não foi possível carregar o processamento." description={error.message} action={<RetryButton onClick={onRefresh} disabled={refreshing} />} />
+        ) : loading ? (
+          <div className="space-y-3 p-4">{Array.from({ length: 5 }).map((_, index) => <Skeleton key={index} className="h-24 w-full" />)}</div>
+        ) : tracks.length ? (
+          <div className="divide-y divide-border">
+            {tracks.map((track) => {
+              const failed = track.queue_status === "failed";
+              const active = track.queue_status === "queued" || track.queue_status === "processing";
+              return (
+                <div key={track.id} className="space-y-3 px-4 py-4">
+                  <div className="flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <p className="truncate font-medium">{track.title}</p>
+                        <span className={cn("rounded-full px-2 py-0.5 text-[11px] font-medium", failed ? "bg-destructive/10 text-destructive" : active ? "bg-warning/15 text-warning-foreground" : "bg-success/20 text-success-foreground")}>{AUDIO_PROCESSING_STATUS[track.queue_status] ?? track.queue_status}</span>
+                        <span className={cn("rounded-full px-2 py-0.5 text-[11px] font-medium", track.standard_compliant ? "bg-success/20 text-success-foreground" : "bg-muted text-muted-foreground")}>
+                          {track.standard_compliant ? "Padrão Opus conforme" : `Revisão ${track.processing_revision || 0}`}
+                        </span>
+                      </div>
+                      <p className="text-xs text-muted-foreground">{track.artist ?? "Artista não informado"} · atualizado {relOrDate(track.queue_updated_at ?? track.updated_at)}</p>
+                    </div>
+                    {canReprocess ? (
+                      <Button size="sm" variant="outline" disabled={reprocessing || track.queue_status === "processing"} onClick={() => onReprocess(track.id)}>
+                        <RefreshCw className={cn("h-4 w-4", reprocessing && "animate-spin")} /> Reprocessar
+                      </Button>
+                    ) : <span className="text-xs text-muted-foreground">Somente leitura</span>}
+                  </div>
+                  <div className="grid gap-2 text-xs text-muted-foreground sm:grid-cols-2 xl:grid-cols-4">
+                    <span>Formato: {track.standard_compliant ? "Opus 192 kbps VBR · 48 kHz · Estéreo · −18 LUFS · −2 dBTP" : `${(track.codec ?? track.mime_type ?? "—").toUpperCase()} · ${track.bitrate ? `${Math.round(track.bitrate / 1000)} kbps` : "bitrate —"}`}</span>
+                    <span>Áudio: {track.sample_rate ? `${track.sample_rate} Hz` : "—"} · {track.channels ?? "—"} canal(is) · {fmtDuration(track.duration_ms)}</span>
+                    <span>Nível: {track.loudness_lufs == null ? "LUFS —" : `${Number(track.loudness_lufs).toFixed(1)} LUFS`} · {track.true_peak_dbfs == null ? "peak —" : `${Number(track.true_peak_dbfs).toFixed(1)} dBTP`} · ganho {track.loudness_gain_db == null ? "—" : `${Number(track.loudness_gain_db).toFixed(1)} dB`}</span>
+                    <span>Arquivo: {track.size_bytes == null ? "—" : formatBytes(track.size_bytes)} · tentativa {track.attempts}</span>
+                  </div>
+                  <p className="truncate font-mono text-[11px] text-muted-foreground" title={track.storage_object_key}>R2: {track.storage_object_key} · SHA-256 {track.content_hash ? `${track.content_hash.slice(0, 12)}…` : "—"}</p>
+                  {failed && <p className="rounded-md bg-destructive/10 px-3 py-2 text-xs text-destructive">{track.error_code ?? "AUDIO_PROCESSING_FAILED"}: {track.error_message ?? "Falha sem detalhes."}</p>}
+                  {(track.queue_status === "legacy_reviewed" || (track.queue_status === "pending" && track.error_code === "SOURCE_UNAVAILABLE")) && <p className="rounded-md bg-muted px-3 py-2 text-xs text-muted-foreground">Fonte original indisponível: o arquivo atual foi preservado e continuará pendente até voltar a ficar acessível.</p>}
+                </div>
+              );
+            })}
+          </div>
+        ) : <div className="px-6 py-12 text-center text-sm text-muted-foreground">Nenhuma faixa encontrada para estes filtros.</div>}
+      </Card>
+      <PaginationFooter page={page} pageSize={pageSize} total={total} isLoading={loading || refreshing} onPageChange={onPageChange} onPageSizeChange={onPageSizeChange} />
+    </div>
+  );
 }
 
 function MusicStorageSection({
@@ -3285,7 +3640,7 @@ function SpotifyRequestDetail({ p, onApprove }: { p: Playlist; onApprove: () => 
       setUploadTarget(null);
       setUploadFile(null);
       setRightsConfirmed(false);
-      toast.success("Arquivo recebido", { description: "O worker vai validar e converter o áudio antes de vinculá-lo." });
+      toast.success("Enviado para processamento", { description: "O worker vai validar e converter o áudio antes de vinculá-lo." });
     },
     onError: (error: unknown) => toast.error("Não foi possível enviar o arquivo", { description: errorMessage(error) }),
   });
@@ -3542,20 +3897,20 @@ function SpotifyRequestDetail({ p, onApprove }: { p: Playlist; onApprove: () => 
             <DialogTitle>Enviar arquivo próprio</DialogTitle>
             <DialogDescription>
               {uploadTarget?.title ? `Substituir “${uploadTarget.title}”. ` : ""}
-              Aceita MP3, M4A/AAC, OGG ou WAV de até 50 MB e 16 minutos. O worker valida o conteúdo real e converte para MP3 128 kbps.
+              Aceita MP3, M4A/AAC, OGG/Opus, WebM, WAV ou FLAC de até 40 MB e 16 minutos. O worker valida o conteúdo real e padroniza em Opus VBR 192 kbps, 48 kHz, estéreo, −18 LUFS e −2 dBTP.
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-4 py-2">
             <Input
               type="file"
-              accept=".mp3,.m4a,.aac,.ogg,.wav,audio/mpeg,audio/mp4,audio/aac,audio/ogg,audio/wav"
+              accept=".mp3,.m4a,.aac,.ogg,.opus,.webm,.wav,.flac,audio/mpeg,audio/mp4,audio/aac,audio/ogg,audio/webm,audio/wav,audio/flac"
               disabled={uploadMutation.isPending}
               onChange={(event) => {
                 const file = event.target.files?.[0] ?? null;
-                if (file && file.size > 50 * 1024 * 1024) {
+                if (file && file.size > 40 * 1024 * 1024) {
                   event.target.value = "";
                   setUploadFile(null);
-                  toast.error("Arquivo acima de 50 MB");
+                  toast.error("Arquivo acima de 40 MB");
                   return;
                 }
                 setUploadFile(file);

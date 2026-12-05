@@ -3,7 +3,8 @@ Porter Music — Worker de download (Railway)
 
 O que faz, em uma frase: fica de olho na fila `download_jobs` no Supabase; quando
 aparece um link aprovado do YouTube ou Spotify, resolve as faixas no YouTube,
-baixa o áudio (máx. 400 faixas, cada uma <= 15 MB), sobe cada arquivo para o
+baixa o áudio (máx. 400 faixas, cada uma <= 40 MB), padroniza em Opus VBR
+192 kbps / 48 kHz / estéreo / -18 LUFS / -2 dBTP, sobe cada arquivo para o
 Cloudflare R2 e grava em `tracks` + `playlist_tracks`.
 
 Não precisa mexer no código para operar. Tudo é controlado por variáveis de ambiente
@@ -31,6 +32,14 @@ from botocore.config import Config as BotoConfig
 from botocore.exceptions import ClientError
 from supabase import create_client
 from yt_dlp import YoutubeDL
+
+from audio_pipeline import (
+    AUDIO_PROCESSING_REVISION,
+    AUDIO_PROCESSING_VERSION,
+    inspect_audio_profile,
+    prepare_audio,
+    probe_audio,
+)
 
 from music_source_resolver import (
     VERSION_ATTENTION_TERMS,
@@ -65,17 +74,19 @@ R2_ACCOUNT_ID = env("R2_ACCOUNT_ID", required=True)
 R2_ACCESS_KEY_ID = env("R2_ACCESS_KEY_ID", required=True)
 R2_SECRET_ACCESS_KEY = env("R2_SECRET_ACCESS_KEY", required=True)
 R2_BUCKET = env("R2_BUCKET", required=True)
+R2_HARD_CAP_BYTES = 9_500_000_000  # 9.5 GB; never raise this implicitly.
+_configured_r2_cap = int(env("R2_MAX_BUCKET_BYTES", str(R2_HARD_CAP_BYTES)))
+R2_MAX_BUCKET_BYTES = min(_configured_r2_cap if _configured_r2_cap > 0 else R2_HARD_CAP_BYTES, R2_HARD_CAP_BYTES)
 # Opcional: URL pública/base do bucket (ex.: https://pub-xxxx.r2.dev). Se setado,
 # guardamos a URL completa em tracks.metadata.public_url.
 R2_PUBLIC_BASE_URL = env("R2_PUBLIC_BASE_URL", "").rstrip("/")
 
 # Garante que uma variavel antiga (170) no Railway nao corte playlists Super Admin.
 MAX_TRACKS = max(int(env("MAX_TRACKS", "400")), 400)
-DEFAULT_PRINCIPAL_TRACK_LIMIT = 170
+DEFAULT_PRINCIPAL_TRACK_LIMIT = 220
 MAX_TRACK_DURATION_SECONDS = int(env("MAX_TRACK_DURATION_SECONDS", "960"))
-MAX_FILE_MB = float(env("MAX_FILE_MB", "15"))
+MAX_FILE_MB = min(float(env("MAX_FILE_MB", "40")), 40)
 MAX_FILE_BYTES = int(MAX_FILE_MB * 1024 * 1024)
-AUDIO_BITRATE = int(env("AUDIO_BITRATE", "128"))  # kbps do mp3
 POLL_SECONDS = int(env("POLL_SECONDS", "10"))
 MAX_ATTEMPTS = min(max(int(env("MAX_ATTEMPTS", "3")), 1), 10)
 MAX_CONCURRENT_JOBS = min(max(int(env("MAX_CONCURRENT_JOBS", "10")), 1), 10)
@@ -131,9 +142,9 @@ _CONFIGURED_YT_PLAYER_CLIENTS = [
     c.strip()
     for c in env(
         "YT_PLAYER_CLIENTS",
-        "mweb,default,android_vr,web_safari"
+        "mweb,default,android_vr,web_safari,web_embedded"
         if POT_PROVIDER_BASE_URL
-        else "default,android_vr,mweb,web_safari,tv,ios,android,web",
+        else "default,android_vr,mweb,web_safari,web_embedded,tv,ios,android,web",
     ).split(",")
     if c.strip()
 ]
@@ -147,9 +158,9 @@ def _ordered_unique(values: list[str]) -> list[str]:
 # fallbacks independentes permanecem garantidos e antes do web_safari.
 YT_PLAYER_CLIENTS = _ordered_unique(
     (
-        ["mweb", "default", "android_vr", "web_safari"]
+        ["mweb", "default", "android_vr", "web_safari", "web_embedded"]
         if POT_PROVIDER_BASE_URL
-        else ["default", "android_vr", "mweb", "web_safari"]
+        else ["default", "android_vr", "mweb", "web_safari", "web_embedded"]
     )
     + _CONFIGURED_YT_PLAYER_CLIENTS
 )
@@ -161,6 +172,7 @@ SUBSTITUTE_SEARCH_LIMIT = int(env("SUBSTITUTE_SEARCH_LIMIT", "4"))
 # Motivos PERMANENTES (não é erro de sistema; é o vídeo/faixa que não dá).
 # Se só houver desses e algo tiver sido importado, o job é SUCESSO com relatório.
 PERMANENT_SKIP_CODES = {
+    "YOUTUBE_VIDEO_UNAVAILABLE",
     "YOUTUBE_GEO_BLOCKED",
     "YOUTUBE_FORMAT_UNAVAILABLE",
     "PLAYLIST_PRIVATE_OR_UNAVAILABLE",
@@ -558,6 +570,11 @@ def classify_error(exc_or_message, context: str | None = None) -> tuple[str, str
             "YOUTUBE_GEO_BLOCKED",
             "Faixa indisponível: o vídeo tem restrição de país e não é permitido no servidor de download. "
             "Troque por outra versão da música.",
+        )
+    if any(p in msg for p in ("video unavailable", "video is unavailable", "this video is not available")):
+        return (
+            "YOUTUBE_VIDEO_UNAVAILABLE",
+            "Faixa indisponível: o vídeo foi removido ou não está disponível no YouTube.",
         )
     if any(p in msg for p in ("not a bot", "sign in to confirm", "confirm you’re", "confirm your age")):
         if not YOUTUBE_COOKIEFILE:
@@ -1229,6 +1246,11 @@ def request_item_status_from_code(code: str | None) -> str:
         "PLAYLIST_LIMIT_EXCEEDED": "playlist_limit_exceeded",
         "TRACK_DURATION_LIMIT_EXCEEDED": "duration_exceeded",
         "TRACK_DURATION_UNKNOWN": "skipped",
+        "YOUTUBE_VIDEO_UNAVAILABLE": "skipped",
+        "YOUTUBE_GEO_BLOCKED": "skipped",
+        "YOUTUBE_FORMAT_UNAVAILABLE": "skipped",
+        "PLAYLIST_PRIVATE_OR_UNAVAILABLE": "skipped",
+        "TRACK_SIZE_LIMIT_EXCEEDED": "skipped",
     }.get(code or "", "failed")
 
 
@@ -1330,7 +1352,8 @@ def sync_request_items(
         if isinstance(existing_result.data, list)
         else []
     )
-    if not existing_rows:
+    retrying_previous_attempt = not existing_rows
+    if retrying_previous_attempt:
         existing_rows = previous_request_items_for_retry(request_id, job_id)
         if existing_rows:
             log(
@@ -1369,7 +1392,7 @@ def sync_request_items(
                 "playlist_request_id": request_id,
                 "download_job_id": job_id,
                 "position": position,
-                "item_status": previous["item_status"] if previous else (
+                "item_status": previous["item_status"] if preserve_previous else (
                     "review_recommended"
                     if entry.get("spotify_match_status") == "review_recommended"
                     else (
@@ -1402,12 +1425,24 @@ def sync_request_items(
                 "album": sanitize_text(entry.get("spotify_album"), 300) or None,
                 "duration_ms": int(float(entry["duration"]) * 1000) if entry.get("duration") is not None else None,
                 "match_confidence": match_confidence,
-                "track_id": (previous or {}).get("track_id"),
-                "last_error_code": (previous or {}).get("last_error_code"),
+                # O snapshot final da solicitacao ja possui o vinculo request/track.
+                # Copia-lo para a linha do novo job viola a chave unica
+                # (playlist_request_id, track_id). O status terminal continua no
+                # job atual, enquanto a identidade da faixa permanece no snapshot.
+                "track_id": (
+                    None
+                    if retrying_previous_attempt and (previous or {}).get("track_id")
+                    else (previous or {}).get("track_id")
+                ),
+                "last_error_code": (
+                    (previous or {}).get("last_error_code")
+                    if preserve_previous
+                    else None
+                ),
                 "metadata": match_metadata,
                 "error_message": (
                     previous.get("error_message")
-                    if previous
+                    if preserve_previous
                     else sanitize_text(entry.get("spotify_review_reason"), 1000) or None
                 ),
                 "updated_at": now_iso(),
@@ -1440,7 +1475,11 @@ def sync_request_items(
                 "playlist_request_id": request_id,
                 "download_job_id": job_id,
                 "position": position,
-                "item_status": previous["item_status"] if previous else request_item_status_from_code(code),
+                "item_status": (
+                    previous["item_status"]
+                    if preserve_previous
+                    else request_item_status_from_code(code)
+                ),
                 "source_track_id": entry.get("spotify_id"),
                 "source_url": entry.get("spotify_url"),
                 "youtube_url": (
@@ -1469,12 +1508,20 @@ def sync_request_items(
                 "album": sanitize_text(entry.get("spotify_album"), 300) or None,
                 "duration_ms": int(float(entry["duration"]) * 1000) if entry.get("duration") is not None else None,
                 "match_confidence": match_confidence,
-                "track_id": (previous or {}).get("track_id"),
-                "last_error_code": (previous or {}).get("last_error_code"),
+                "track_id": (
+                    None
+                    if retrying_previous_attempt and (previous or {}).get("track_id")
+                    else (previous or {}).get("track_id")
+                ),
+                "last_error_code": (
+                    (previous or {}).get("last_error_code")
+                    if preserve_previous
+                    else code
+                ),
                 "metadata": match_metadata,
                 "error_message": (
                     previous.get("error_message")
-                    if previous
+                    if preserve_previous
                     else sanitize_text(entry.get("reason") or code, 1000)
                 ),
                 "updated_at": now_iso(),
@@ -1709,7 +1756,6 @@ def youtube_download_strategies() -> list[YoutubeDownloadStrategy]:
 def download_one(entry: dict, workdir: str, *, deadline: float | None = None) -> str:
     """Baixa uma faixa com fallbacks independentes de client, PO Token e cookie."""
     vid = entry["id"]
-    kbps = AUDIO_BITRATE
     out_tmpl = os.path.join(workdir, f"{vid}.%(ext)s")
     safe_video = require_youtube_video_url(
         entry.get("youtube_url") or f"https://www.youtube.com/watch?v={vid}"
@@ -1717,10 +1763,10 @@ def download_one(entry: dict, workdir: str, *, deadline: float | None = None) ->
     errors: list[tuple[YoutubeDownloadStrategy, Exception]] = []
 
     for strategy in youtube_download_strategies():
-        # Limpa restos de tentativas anteriores para não confundir a checagem do mp3.
-        for leftover in (f"{vid}.mp3", f"{vid}.webm", f"{vid}.m4a", f"{vid}.part"):
-            p = os.path.join(workdir, leftover)
-            if os.path.exists(p):
+        # Limpa restos de tentativas anteriores para não confundir o artefato final.
+        for name in os.listdir(workdir):
+            p = os.path.join(workdir, name)
+            if name.startswith(f"{vid}.") and os.path.isfile(p):
                 try:
                     os.remove(p)
                 except OSError:
@@ -1729,8 +1775,7 @@ def download_one(entry: dict, workdir: str, *, deadline: float | None = None) ->
             command = [
                 sys.executable, "-m", "yt_dlp", "--no-warnings", "--no-playlist",
                 "--format", "bestaudio[acodec!=none]/bestaudio/best[acodec!=none]/best",
-                "--output", out_tmpl, "--max-filesize", str(MAX_FILE_BYTES * 4),
-                "--extract-audio", "--audio-format", "mp3", "--audio-quality", str(kbps),
+                "--output", out_tmpl, "--max-filesize", str(MAX_FILE_BYTES),
                 "--socket-timeout", str(YTDLP_NETWORK_TIMEOUT_SECONDS),
                 "--retries", "2", "--fragment-retries", "2",
             ]
@@ -1745,24 +1790,30 @@ def download_one(entry: dict, workdir: str, *, deadline: float | None = None) ->
             command.append(safe_video.normalized_url)
             log(f"  > {vid} tentando {strategy.label}")
             run_ytdlp_command(command, deadline=deadline)
-            mp3 = os.path.join(workdir, f"{vid}.mp3")
-            if not os.path.exists(mp3):
-                missing_mp3 = FileNotFoundError(
-                    f"yt-dlp não gerou o mp3 para {vid} ({strategy.label})"
+            candidates = [
+                os.path.join(workdir, name) for name in os.listdir(workdir)
+                if name.startswith(f"{vid}.") and not name.endswith((".part", ".ytdl"))
+                and os.path.isfile(os.path.join(workdir, name))
+            ]
+            if not candidates:
+                missing_audio = FileNotFoundError(
+                    f"yt-dlp não gerou áudio para {vid} ({strategy.label})"
                 )
-                errors.append((strategy, missing_mp3))
-                log(f"  ! {vid} {strategy.label}: {missing_mp3}")
+                errors.append((strategy, missing_audio))
+                log(f"  ! {vid} {strategy.label}: {missing_audio}")
                 continue
-            size = os.path.getsize(mp3)
+            downloaded = max(candidates, key=os.path.getsize)
+            final_audio, _ = prepare_audio_v2(downloaded, workdir)
+            size = os.path.getsize(final_audio)
             if size > MAX_FILE_BYTES:
                 log(f"  ! {vid} passou de {MAX_FILE_MB} MB ({size/1048576:.1f} MB) — descartado")
-                os.remove(mp3)
+                os.remove(final_audio)
                 # Limite nosso: trocar de client não muda nada, aborta já.
                 raise ValueError(
                     f"TRACK_SIZE_LIMIT_EXCEEDED: {size/1048576:.1f} MB (limite {MAX_FILE_MB:.0f} MB)"
                 )
             close_youtube_circuit()
-            return mp3
+            return final_audio
         except ValueError:
             raise  # limites internos (tamanho) — propaga sem tentar outro client
         except Exception as exc:  # noqa: BLE001
@@ -2140,8 +2191,81 @@ def sha256_of(path: str) -> str:
     return h.hexdigest()
 
 
-def upload_to_r2(path: str, key: str):
-    s3.upload_file(path, R2_BUCKET, key, ExtraArgs={"ContentType": "audio/mpeg"})
+def _probe_json(path: str) -> dict:
+    return probe_audio(path, timeout=60)
+
+
+def audio_v2_profile(path: str) -> dict:
+    profile = inspect_audio_profile(
+        path,
+        max_duration_seconds=MAX_TRACK_DURATION_SECONDS,
+        require_standard=True,
+        timeout=300,
+    )
+    profile["measured_at"] = now_iso()
+    return profile
+
+
+def legacy_audio_profile(path: str) -> dict:
+    profile = inspect_audio_profile(
+        path,
+        max_duration_seconds=MAX_TRACK_DURATION_SECONDS,
+        require_standard=False,
+        timeout=300,
+    )
+    profile["measured_at"] = now_iso()
+    return profile
+
+
+def prepare_audio_v2(path: str, workdir: str) -> tuple[str, dict]:
+    final_path, profile = prepare_audio(
+        path,
+        workdir,
+        max_bytes=MAX_FILE_BYTES,
+        max_duration_seconds=MAX_TRACK_DURATION_SECONDS,
+        timeout=300,
+    )
+    profile["measured_at"] = now_iso()
+    return final_path, profile
+
+
+def audio_storage_key(track_id: str, digest: str, profile: dict) -> str:
+    return f"tracks/audio-v2/{track_id}/{digest}.{profile['extension']}"
+
+
+R2_CAPACITY_LOCK = threading.Lock()
+
+
+def r2_bucket_size_bytes() -> int:
+    """Mede todos os objetos antes de uma gravação protegida por teto."""
+    total = 0
+    paginator = s3.get_paginator("list_objects_v2")
+    for page in paginator.paginate(Bucket=R2_BUCKET):
+        total += sum(int(item.get("Size") or 0) for item in page.get("Contents", []))
+    return total
+
+
+def ensure_r2_capacity(additional_bytes: int) -> int:
+    """Impede crescimento além do teto operacional configurado."""
+    if R2_MAX_BUCKET_BYTES <= 0:
+        return 0
+    current_bytes = r2_bucket_size_bytes()
+    if current_bytes + max(int(additional_bytes), 0) > R2_MAX_BUCKET_BYTES:
+        raise ValueError("R2_STORAGE_CAPACITY_LIMIT")
+    return current_bytes
+
+
+def upload_to_r2(path: str, key: str, mime_type: str | None = None):
+    mime = mime_type or audio_v2_profile(path)["mime_type"]
+    with R2_CAPACITY_LOCK:
+        ensure_r2_capacity(os.path.getsize(path))
+        s3.upload_file(path, R2_BUCKET, key, ExtraArgs={
+            "ContentType": mime,
+            "Metadata": {
+                "processing-version": AUDIO_PROCESSING_VERSION,
+                "processing-revision": str(AUDIO_PROCESSING_REVISION),
+            },
+        })
 
 
 def process_storage_deletion(job: dict):
@@ -2186,11 +2310,14 @@ def refresh_storage_sizes(audit_client=None):
     offset = 0
     page_size = 500
     checked = 0
+    skipped_external = 0
+    failed = 0
     while True:
         result = (
             audit_client.table("tracks")
             .select("id,storage_object_key,metadata")
             .eq("status", "available")
+            .order("id")
             .range(offset, offset + page_size - 1)
             .execute()
         )
@@ -2198,19 +2325,37 @@ def refresh_storage_sizes(audit_client=None):
         if not rows:
             break
         for track in rows:
+            metadata = dict(track.get("metadata") or {})
+            public_url = str(metadata.get("public_url") or "")
+            if R2_PUBLIC_BASE_URL and not public_url.startswith(f"{R2_PUBLIC_BASE_URL}/"):
+                skipped_external += 1
+                continue
             try:
                 head = s3.head_object(Bucket=R2_BUCKET, Key=track["storage_object_key"])
-                metadata = dict(track.get("metadata") or {})
                 metadata["size_bytes"] = int(head["ContentLength"])
                 metadata["storage_checked_at"] = now_iso()
+                if not isinstance(metadata.get("audio_v2"), dict):
+                    with tempfile.TemporaryDirectory(prefix="ptm-audit-") as audit_dir:
+                        audit_path = os.path.join(audit_dir, "source")
+                        s3.download_file(R2_BUCKET, track["storage_object_key"], audit_path)
+                        profile = legacy_audio_profile(audit_path)
+                        metadata["audio_v2"] = profile
+                        metadata["processing_version"] = "legacy"
+                        metadata["audio_audit_result"] = "legacy_reviewed"
                 audit_client.table("tracks").update({"metadata": metadata}).eq("id", track["id"]).execute()
                 checked += 1
             except Exception as exc:  # noqa: BLE001
+                failed += 1
                 log(f"Não foi possível medir {track['storage_object_key']}: {exc}")
         if len(rows) < page_size:
             break
         offset += page_size
-    log(f"Auditoria de armazenamento concluída: {checked} objeto(s) medido(s).")
+    log(
+        "Auditoria de armazenamento concluída: "
+        f"{checked} objeto(s) R2 medido(s), "
+        f"{skipped_external} origem(ns) externa(s) ignorada(s), "
+        f"{failed} falha(s)."
+    )
 
 
 def storage_audit_loop() -> None:
@@ -2306,36 +2451,38 @@ def process_single_track_job(job: dict, url: str):
 
             vid = entry["id"]
             used_vid = vid
-            key = f"tracks/{vid}.mp3"
-            found = existing_available_track_by_storage_key(key)
+            found = existing_available_track_by_source("youtube", vid)
             if found:
                 track_id = found["id"]
             else:
-                mp3, used_vid, substituted = download_with_global_slot(
+                audio_file, used_vid, substituted = download_with_global_slot(
                     entry,
                     workdir,
                     playlist_id=playlist_id,
                     deadline=deadline,
                 )
-                dl_key = f"tracks/{used_vid}.mp3"
                 try:
-                    alt_found = (
-                        existing_available_track_by_storage_key(dl_key)
-                        if used_vid != vid
-                        else None
-                    )
+                    alt_found = existing_available_track_by_source("youtube", used_vid) if used_vid != vid else None
                     if alt_found:
                         track_id = alt_found["id"]
                     else:
-                        digest = sha256_of(mp3)
-                        upload_to_r2(mp3, dl_key)
+                        profile = audio_v2_profile(audio_file)
+                        digest = sha256_of(audio_file)
+                        track_id = str(uuid.uuid4())
+                        dl_key = (
+                            f"tracks/audio-v2/{track_id}/{digest}."
+                            f"{profile['extension']}"
+                        )
+                        upload_to_r2(audio_file, dl_key, profile["mime_type"])
                         meta = {
                             "youtube_id": used_vid,
                             "source": "youtube",
                             "source_url": f"https://www.youtube.com/watch?v={used_vid}",
                             "manual_replacement": True,
-                            "size_bytes": os.path.getsize(mp3),
+                            "size_bytes": os.path.getsize(audio_file),
                             "storage_checked_at": now_iso(),
+                            "audio_v2": {**profile, "sha256": digest},
+                            "processing_version": AUDIO_PROCESSING_VERSION,
                         }
                         if substituted:
                             meta["substituted_from"] = vid
@@ -2344,12 +2491,13 @@ def process_single_track_job(job: dict, url: str):
                         dur_ms = int(float(duration_seconds) * 1000)
                         track = supabase.table("tracks").upsert(
                             {
+                                "id": track_id,
                                 "title": entry["title"][:300],
                                 "artist": entry.get("artist") or None,
-                                "duration_ms": dur_ms,
+                                "duration_ms": int(profile["duration_seconds"] * 1000),
                                 "storage_object_key": dl_key,
                                 "content_hash": digest,
-                                "mime_type": "audio/mpeg",
+                                "mime_type": profile["mime_type"],
                                 "status": "available",
                                 "metadata": sanitize_json(meta),
                             },
@@ -2357,8 +2505,8 @@ def process_single_track_job(job: dict, url: str):
                         ).execute()
                         track_id = track.data[0]["id"]
                 finally:
-                    if os.path.exists(mp3):
-                        os.remove(mp3)
+                    if os.path.exists(audio_file):
+                        os.remove(audio_file)
 
             if playlist_request_item_id:
                 replace_playlist_request_track(job_id, track_id, used_vid)
@@ -2502,6 +2650,34 @@ def existing_available_track_by_storage_key(storage_object_key: str) -> dict | N
     return result.data[0] if result.data else None
 
 
+def existing_available_track_by_source(source: str, source_id: str) -> dict | None:
+    if not source_id:
+        return None
+    field = "youtube_id" if source == "youtube" else f"{source}_id"
+    result = (
+        supabase.table("tracks").select("id,storage_object_key,mime_type,metadata")
+        .eq(f"metadata->>{field}", source_id).eq("status", "available").limit(10).execute()
+    )
+    return next((track for track in (result.data or []) if is_revision3_track(track)), None)
+
+
+def is_revision3_track(track: dict | None) -> bool:
+    if not isinstance(track, dict):
+        return False
+    metadata = track.get("metadata") if isinstance(track.get("metadata"), dict) else {}
+    profile = metadata.get("audio_v2") if isinstance(metadata.get("audio_v2"), dict) else {}
+    try:
+        revision = int(profile.get("processing_revision") or 0)
+    except (TypeError, ValueError):
+        revision = 0
+    return bool(
+        revision == 3
+        and profile.get("standard_compliant") is True
+        and str(track.get("mime_type") or profile.get("mime_type") or "").lower() == "audio/ogg"
+        and str(track.get("storage_object_key") or "").lower().endswith(".opus")
+    )
+
+
 def replace_playlist_request_track(
     job_id: str,
     track_id: str,
@@ -2519,7 +2695,7 @@ def replace_playlist_request_track(
 
 
 def principal_playlist_capacity(playlist_id: str) -> tuple[int | None, int | None]:
-    """Retorna vagas e cota do banco; secundarias nao usam esse teto."""
+    """Retorna vagas e cota efetiva para Principal e secundarias; preserva a RPC."""
     playlist_result = (
         supabase.table("playlists")
         .select("type")
@@ -2529,18 +2705,15 @@ def principal_playlist_capacity(playlist_id: str) -> tuple[int | None, int | Non
     )
     if not playlist_result.data:
         raise RuntimeError("PLAYLIST_NOT_FOUND")
-    if playlist_result.data[0].get("type") != "principal":
-        return None, None
-
     limit_result = supabase.rpc(
         "worker_get_principal_track_limit",
         {"p_playlist_id": playlist_id},
     ).execute()
     try:
         principal_limit = int(limit_result.data)
-    except (TypeError, ValueError):
-        principal_limit = DEFAULT_PRINCIPAL_TRACK_LIMIT
-    if principal_limit < 1 or principal_limit > MAX_TRACKS:
+    except (TypeError, ValueError) as error:
+        raise RuntimeError("PRINCIPAL_TRACK_LIMIT_INVALID") from error
+    if principal_limit < 1 or principal_limit > 400:
         raise RuntimeError("PRINCIPAL_TRACK_LIMIT_INVALID")
 
     count_result = (
@@ -2563,7 +2736,7 @@ def playlist_limit_skip(entry: dict, principal_limit: int) -> dict:
         "code": "PLAYLIST_LIMIT_EXCEEDED",
         "reason": (
             f"Limite de {principal_limit} músicas da playlist "
-            "principal do operador atingido."
+            "do operador atingido."
         ),
     }
 
@@ -2773,7 +2946,6 @@ def process_playlist_entry(
             vid = work_entry["id"]
             used_vid = vid
             duration_seconds = work_entry.get("duration")
-            key = f"tracks/{vid}.mp3"
             if duration_seconds is None:
                 raise ValueError("TRACK_DURATION_UNKNOWN")
             if float(duration_seconds) > MAX_TRACK_DURATION_SECONDS:
@@ -2783,46 +2955,53 @@ def process_playlist_entry(
             if work_entry.get("spotify_id"):
                 found = (
                     supabase.table("tracks")
-                    .select("id")
+                    .select("id,storage_object_key,mime_type,metadata")
                     .eq("metadata->>spotify_id", work_entry["spotify_id"])
                     .eq("status", "available")
-                    .limit(1)
+                    .limit(10)
                     .execute()
                 )
-            if not found or not found.data:
-                found_by_key = existing_available_track_by_storage_key(key)
+            standardized_spotify_track = next(
+                (track for track in ((found.data if found else None) or []) if is_revision3_track(track)),
+                None,
+            )
+            if not standardized_spotify_track:
+                found_by_key = existing_available_track_by_source("youtube", vid)
             else:
-                found_by_key = found.data[0]
+                found_by_key = standardized_spotify_track
             reused = bool(found_by_key)
             if found_by_key:
                 track_id = found_by_key["id"]
             else:
                 with tempfile.TemporaryDirectory(prefix=f"ptm-{vid}-") as workdir:
-                    mp3, used_vid, substituted = download_with_global_slot(
+                    audio_file, used_vid, substituted = download_with_global_slot(
                         work_entry,
                         workdir,
                         playlist_id=playlist_id,
                         deadline=deadline,
                     )
-                    dl_key = f"tracks/{used_vid}.mp3"
                     try:
-                        alt_found = (
-                            existing_available_track_by_storage_key(dl_key)
-                            if used_vid != vid
-                            else None
-                        )
+                        alt_found = existing_available_track_by_source("youtube", used_vid) if used_vid != vid else None
                         if alt_found:
                             track_id = alt_found["id"]
                             reused = True
                         else:
-                            digest = sha256_of(mp3)
-                            upload_to_r2(mp3, dl_key)
+                            profile = audio_v2_profile(audio_file)
+                            digest = sha256_of(audio_file)
+                            track_id = str(uuid.uuid4())
+                            dl_key = (
+                                f"tracks/audio-v2/{track_id}/{digest}."
+                                f"{profile['extension']}"
+                            )
+                            upload_to_r2(audio_file, dl_key, profile["mime_type"])
                             meta = {
                                 "youtube_id": used_vid,
                                 "source": "youtube",
                                 "source_url": f"https://www.youtube.com/watch?v={used_vid}",
-                                "size_bytes": os.path.getsize(mp3),
+                                "size_bytes": os.path.getsize(audio_file),
                                 "storage_checked_at": now_iso(),
+                                "audio_v2": {**profile, "sha256": digest},
+                                "processing_version": AUDIO_PROCESSING_VERSION,
                             }
                             if work_entry.get("source") == "spotify":
                                 meta.update(
@@ -2846,12 +3025,13 @@ def process_playlist_entry(
                                 supabase.table("tracks")
                                 .upsert(
                                     {
+                                        "id": track_id,
                                         "title": work_entry["title"][:300],
                                         "artist": work_entry.get("artist") or None,
-                                        "duration_ms": int(float(duration_seconds) * 1000),
+                                        "duration_ms": int(profile["duration_seconds"] * 1000),
                                         "storage_object_key": dl_key,
                                         "content_hash": digest,
-                                        "mime_type": "audio/mpeg",
+                                        "mime_type": profile["mime_type"],
                                         "status": "available",
                                         "metadata": sanitize_json(meta),
                                     },
@@ -2861,8 +3041,8 @@ def process_playlist_entry(
                             )
                             track_id = track.data[0]["id"]
                     finally:
-                        if os.path.exists(mp3):
-                            os.remove(mp3)
+                        if os.path.exists(audio_file):
+                            os.remove(audio_file)
 
             already_linked = (
                 supabase.table("playlist_tracks")
@@ -2891,6 +3071,23 @@ def process_playlist_entry(
                 },
                 on_conflict="playlist_id,track_id",
             ).execute()
+            duplicate_snapshot = (
+                supabase.table("playlist_request_tracks")
+                .select("id")
+                .eq("playlist_request_id", playlist_request_id)
+                .eq("track_id", track_id)
+                .neq("id", work_entry.get("_request_item_id"))
+                .limit(1)
+                .execute()
+            )
+            if duplicate_snapshot.data:
+                set_request_item_status(
+                    playlist_request_id,
+                    work_entry,
+                    "duplicate",
+                    error_message="Faixa já registrada neste envio.",
+                )
+                return {"status": "duplicate", "reused": True, "abort": False}
             set_request_item_status(
                 playlist_request_id,
                 work_entry,
@@ -3407,12 +3604,18 @@ def detect_uploaded_audio_container(path: str) -> str:
     """Valida magic bytes; extensão e MIME declarados nunca são suficientes."""
     with open(path, "rb") as source:
         header = source.read(16)
+    if len(header) >= 2 and header[0] == 0xFF and header[1] & 0xF6 == 0xF0:
+        return "aac"
     if header.startswith(b"ID3") or (len(header) >= 2 and header[0] == 0xFF and header[1] & 0xE0 == 0xE0):
         return "mp3"
     if len(header) >= 12 and header[4:8] == b"ftyp":
         return "m4a"
     if header.startswith(b"OggS"):
         return "ogg"
+    if header.startswith(b"fLaC"):
+        return "flac"
+    if header.startswith(b"\x1aE\xdf\xa3"):
+        return "webm"
     if header.startswith(b"RIFF") and header[8:12] == b"WAVE":
         return "wav"
     raise ValueError("MUSIC_UPLOAD_MAGIC_BYTES_INVALID")
@@ -3438,24 +3641,6 @@ def uploaded_audio_duration_seconds(path: str) -> float:
     return duration
 
 
-def transcode_uploaded_audio(source_path: str, output_path: str) -> None:
-    subprocess.run(
-        [
-            "ffmpeg", "-y", "-v", "error", "-i", source_path,
-            "-vn", "-codec:a", "libmp3lame", "-b:a", f"{AUDIO_BITRATE}k",
-            "-map_metadata", "-1", output_path,
-        ],
-        capture_output=True,
-        text=True,
-        timeout=300,
-        check=True,
-    )
-    if not os.path.exists(output_path):
-        raise RuntimeError("MUSIC_UPLOAD_TRANSCODE_OUTPUT_MISSING")
-    if os.path.getsize(output_path) > MAX_FILE_BYTES:
-        raise ValueError("TRACK_SIZE_LIMIT_EXCEEDED")
-
-
 def process_music_upload_task(task: dict) -> None:
     task_id = task["task_id"]
     playlist_id = task["playlist_id"]
@@ -3469,28 +3654,32 @@ def process_music_upload_task(task: dict) -> None:
         )
         with tempfile.TemporaryDirectory(prefix="ptm-upload-") as workdir:
             source_path = os.path.join(workdir, "source")
-            output_path = os.path.join(workdir, "output.mp3")
             s3.download_file(R2_BUCKET, staging_key, source_path)
             actual_size = os.path.getsize(source_path)
             if actual_size != int(task["declared_size_bytes"]):
                 raise ValueError("MUSIC_UPLOAD_SIZE_MISMATCH")
             detect_uploaded_audio_container(source_path)
-            duration_seconds = uploaded_audio_duration_seconds(source_path)
-            transcode_uploaded_audio(source_path, output_path)
+            output_path, profile = prepare_audio_v2(source_path, workdir)
+            duration_seconds = profile["duration_seconds"]
             digest = sha256_of(output_path)
 
             found = (
                 supabase.table("tracks")
-                .select("id,storage_object_key")
+                .select("id,storage_object_key,mime_type,metadata")
                 .eq("content_hash", digest)
                 .eq("status", "available")
-                .limit(1)
+                .limit(10)
                 .execute()
             )
-            if found.data:
-                track_id = found.data[0]["id"]
+            standardized_match = next(
+                (track for track in (found.data or []) if is_revision3_track(track)),
+                None,
+            )
+            if standardized_match:
+                track_id = standardized_match["id"]
             else:
-                final_key = f"tracks/upload-{digest[:32]}.mp3"
+                track_id = str(uuid.uuid4())
+                final_key = audio_storage_key(track_id, digest, profile)
                 existing_key = (
                     supabase.table("tracks")
                     .select("id")
@@ -3501,7 +3690,7 @@ def process_music_upload_task(task: dict) -> None:
                 if existing_key.data:
                     track_id = existing_key.data[0]["id"]
                 else:
-                    upload_to_r2(output_path, final_key)
+                    upload_to_r2(output_path, final_key, profile["mime_type"])
                     artists = task.get("artists") or []
                     artist = ", ".join(artists) if isinstance(artists, list) else str(artists)
                     metadata = {
@@ -3511,6 +3700,8 @@ def process_music_upload_task(task: dict) -> None:
                         "content_sha256": digest,
                         "rights_attested": True,
                         "upload_session_id": task.get("session_id"),
+                        "audio_v2": {**profile, "sha256": digest},
+                        "processing_version": AUDIO_PROCESSING_VERSION,
                     }
                     if R2_PUBLIC_BASE_URL:
                         metadata["public_url"] = f"{R2_PUBLIC_BASE_URL}/{final_key}"
@@ -3523,9 +3714,10 @@ def process_music_upload_task(task: dict) -> None:
                                 "duration_ms": int(duration_seconds * 1000),
                                 "storage_object_key": final_key,
                                 "content_hash": digest,
-                                "mime_type": "audio/mpeg",
+                                "mime_type": profile["mime_type"],
                                 "status": "available",
                                 "metadata": sanitize_json(metadata),
+                                "id": track_id,
                             },
                             on_conflict="storage_object_key",
                         )

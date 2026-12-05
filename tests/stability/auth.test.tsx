@@ -79,6 +79,7 @@ beforeEach(() => {
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
 });
 afterEach(async () => {
+  vi.useRealTimers();
   await act(async () => root.unmount());
   client.clear();
   host.remove();
@@ -123,7 +124,7 @@ describe("isolamento de sessão", () => {
     await emit("A", "TOKEN_REFRESHED");
     expect(host.textContent).toBe("A");
     expect(client.getQueryData(["private"])).toBe("A");
-    expect(mock.profile).toHaveBeenCalledTimes(calls);
+    expect(mock.profile).toHaveBeenCalledTimes(calls + 1);
     expect(auth.session?.access_token).toBe("TOKEN_REFRESHED");
   });
 
@@ -136,6 +137,43 @@ describe("isolamento de sessão", () => {
     await act(async () => { lateProfile.resolve(profile("B")); });
     expect(host.textContent).toBe("signed-out");
     expect(auth.session).toBeNull();
+  });
+
+  it("revalida papel ao renovar e apaga cache do papel anterior", async () => {
+    await mount();
+    client.setQueryData(["private"], "superadmin-data");
+    mock.profile.mockResolvedValueOnce({ ...profile("A"), data: { ...profile("A").data, role: "auditor" } });
+    await emit("A", "TOKEN_REFRESHED");
+    expect(auth.adminUser?.role).toBe("auditor");
+    expect(client.getQueryCache().getAll()).toHaveLength(0);
+  });
+
+  it("revoga a interface ao recuperar foco sem restaurar cache", async () => {
+    await mount();
+    client.setQueryData(["private"], "A");
+    mock.profile.mockResolvedValueOnce({ data: null, error: null });
+    await act(async () => { window.dispatchEvent(new Event("focus")); });
+    await settle();
+    expect(auth.isAuthorizedAdmin).toBe(false);
+    expect(auth.adminUser).toBeNull();
+    expect(client.getQueryCache().getAll()).toHaveLength(0);
+  });
+
+  it("detecta revogação pelo timer mesmo sem mudança de foco ou token", async () => {
+    await mount();
+    vi.useFakeTimers();
+    // Reinstala o provider com timers controlados.
+    await act(async () => root.unmount());
+    root = createRoot(host);
+    await act(async () => {
+      root.render(<QueryClientProvider client={client}><AuthProvider><Probe /></AuthProvider></QueryClientProvider>);
+      await vi.advanceTimersByTimeAsync(10);
+    });
+    await act(async () => { await vi.advanceTimersByTimeAsync(10); });
+    expect(auth.isAuthorizedAdmin).toBe(true);
+    mock.profile.mockResolvedValue({ data: null, error: null });
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_010); });
+    expect(auth.isAuthorizedAdmin).toBe(false);
   });
 
   it("ignora getSession inicial atrasado após um login mais recente", async () => {

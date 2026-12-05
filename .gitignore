@@ -4,6 +4,8 @@ dist
 supabase/.temp/
 output/upload-ready/
 output/release-*.sql
+/output/
+/tmp/
 
 .vercel
 .env

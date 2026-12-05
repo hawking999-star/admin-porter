@@ -49,12 +49,31 @@ class AsyncTrackProcessingTests(unittest.TestCase):
         self.assertEqual(self.worker.MAX_CONCURRENT_JOBS, 10)
         self.assertEqual(self.worker.LOCAL_CONCURRENT_JOBS, 5)
 
+    def test_only_revision3_opus_tracks_can_bypass_reprocessing(self):
+        legacy = {
+            "storage_object_key": "tracks/legacy.mp3",
+            "mime_type": "audio/mpeg",
+            "metadata": {"audio_v2": {"processing_revision": 2, "standard_compliant": True}},
+        }
+        standard = {
+            "storage_object_key": "tracks/audio-v2/id/hash.opus",
+            "mime_type": "audio/ogg",
+            "metadata": {"audio_v2": {"processing_revision": 3, "standard_compliant": True}},
+        }
+        self.assertFalse(self.worker.is_revision3_track(legacy))
+        self.assertTrue(self.worker.is_revision3_track(standard))
+
     def test_single_track_reuses_existing_audio_without_unbound_video_id(self):
         tracks_query = MagicMock()
         tracks_query.select.return_value = tracks_query
         tracks_query.eq.return_value = tracks_query
         tracks_query.limit.return_value = tracks_query
-        tracks_query.execute.return_value = Mock(data=[{"id": "track-existing"}])
+        tracks_query.execute.return_value = Mock(data=[{
+            "id": "track-existing",
+            "storage_object_key": "tracks/audio-v2/00000000-0000-4000-8000-000000000001/hash.opus",
+            "mime_type": "audio/ogg",
+            "metadata": {"audio_v2": {"processing_revision": 3, "standard_compliant": True}},
+        }])
 
         playlist_tracks_query = MagicMock()
         playlist_tracks_query.select.return_value = playlist_tracks_query
@@ -443,19 +462,23 @@ class AsyncTrackProcessingTests(unittest.TestCase):
         previous.assert_called_once_with("request-1", "job-new")
         payload = query.upsert.call_args.args[0]
         self.assertEqual(payload[0]["item_status"], "completed")
-        self.assertEqual(payload[0]["track_id"], "track-existing")
+        # O vinculo request/track da tentativa anterior permanece no snapshot.
+        # A linha de ciclo do novo job nao pode repeti-lo porque o banco possui
+        # uma chave unica em (playlist_request_id, track_id).
+        self.assertIsNone(payload[0]["track_id"])
         self.assertEqual(payload[0]["youtube_video_id"], "abcdefghijk")
         self.assertEqual(
             payload[0]["metadata"]["accepted_in_job"],
             "job-old",
         )
         self.assertEqual(payload[0]["download_job_id"], "job-new")
-        self.assertEqual(payload[1]["item_status"], "failed")
+        # Falhas da tentativa anterior precisam voltar para a fila. Preservar
+        # ``failed`` faz o worker encerrar a nova tentativa sem baixar a faixa
+        # em bancos cuja função de claim aceita apenas itens resolvidos.
+        self.assertEqual(payload[1]["item_status"], "resolved")
         self.assertEqual(payload[1]["youtube_video_id"], "newvideo002")
-        self.assertEqual(
-            payload[1]["last_error_code"],
-            "YOUTUBE_FORMAT_UNAVAILABLE",
-        )
+        self.assertIsNone(payload[1]["last_error_code"])
+        self.assertIsNone(payload[1]["error_message"])
 
     def test_retry_history_prefers_decisive_state_over_reopened_review(self):
         jobs_query = MagicMock()
@@ -665,7 +688,12 @@ class AsyncTrackProcessingTests(unittest.TestCase):
         existing_track.select.return_value = existing_track
         existing_track.eq.return_value = existing_track
         existing_track.limit.return_value = existing_track
-        existing_track.execute.return_value = Mock(data=[{"id": "track-existing"}])
+        existing_track.execute.return_value = Mock(data=[{
+            "id": "track-existing",
+            "storage_object_key": "tracks/audio-v2/00000000-0000-4000-8000-000000000001/hash.opus",
+            "mime_type": "audio/ogg",
+            "metadata": {"audio_v2": {"processing_revision": 3, "standard_compliant": True}},
+        }])
 
         existing_link = Mock()
         existing_link.select.return_value = existing_link
@@ -747,7 +775,12 @@ class AsyncTrackProcessingTests(unittest.TestCase):
         tracks_query.select.return_value = tracks_query
         tracks_query.eq.return_value = tracks_query
         tracks_query.limit.return_value = tracks_query
-        tracks_query.execute.return_value = Mock(data=[{"id": "track-existing"}])
+        tracks_query.execute.return_value = Mock(data=[{
+            "id": "track-existing",
+            "storage_object_key": "tracks/audio-v2/00000000-0000-4000-8000-000000000001/hash.opus",
+            "mime_type": "audio/ogg",
+            "metadata": {"audio_v2": {"processing_revision": 3, "standard_compliant": True}},
+        }])
 
         with (
             patch.object(
@@ -1229,8 +1262,11 @@ class AsyncTrackProcessingTests(unittest.TestCase):
         headers = {
             "mp3": b"ID3\x04\x00\x00\x00\x00\x00\x00",
             "m4a": b"\x00\x00\x00\x18ftypM4A ",
+            "aac": b"\xff\xf1\x50\x80\x00\x1f\xfc",
             "ogg": b"OggS\x00\x02\x00\x00\x00\x00\x00\x00",
             "wav": b"RIFF\x00\x00\x00\x00WAVEfmt ",
+            "flac": b"fLaC\x00\x00\x00\x22",
+            "webm": b"\x1aE\xdf\xa3\x9f\x42\x86\x81",
         }
         for expected, header in headers.items():
             with self.subTest(container=expected), tempfile.TemporaryDirectory() as workdir:
@@ -1242,25 +1278,33 @@ class AsyncTrackProcessingTests(unittest.TestCase):
                     expected,
                 )
 
-    def test_upload_transcode_is_mp3_128k_without_source_metadata(self):
-        commands = []
+    def test_audio_v2_always_delegates_to_canonical_revision3_pipeline(self):
         with tempfile.TemporaryDirectory() as workdir:
             source_path = os.path.join(workdir, "source.wav")
-            output_path = os.path.join(workdir, "output.mp3")
+            output_path = os.path.join(workdir, "source-audio-v2.opus")
+            profile = {
+                "processing_revision": 3,
+                "codec": "opus",
+                "extension": "opus",
+                "mime_type": "audio/ogg",
+            }
+            with patch.object(
+                self.worker,
+                "prepare_audio",
+                return_value=(output_path, profile),
+            ) as prepare:
+                output_path, returned = self.worker.prepare_audio_v2(source_path, workdir)
 
-            def fake_run(command, **_kwargs):
-                commands.append(command)
-                with open(output_path, "wb") as output:
-                    output.write(b"ID3-transcoded")
-                return Mock(returncode=0)
-
-            with patch.object(self.worker.subprocess, "run", side_effect=fake_run):
-                self.worker.transcode_uploaded_audio(source_path, output_path)
-
-        self.assertEqual(len(commands), 1)
-        self.assertIn("128k", commands[0])
-        self.assertIn("-map_metadata", commands[0])
-        self.assertEqual(commands[0][-1], output_path)
+        prepare.assert_called_once_with(
+            source_path,
+            workdir,
+            max_bytes=self.worker.MAX_FILE_BYTES,
+            max_duration_seconds=self.worker.MAX_TRACK_DURATION_SECONDS,
+            timeout=300,
+        )
+        self.assertEqual(output_path, os.path.join(workdir, "source-audio-v2.opus"))
+        self.assertEqual(returned["processing_revision"], 3)
+        self.assertIn("measured_at", returned)
 
     def test_upload_reuses_hash_links_idempotently_and_cleans_staging(self):
         task = {
@@ -1278,7 +1322,12 @@ class AsyncTrackProcessingTests(unittest.TestCase):
         tracks.eq.return_value = tracks
         tracks.limit.return_value = tracks
         tracks.execute.return_value = Mock(
-            data=[{"id": "track-existing", "storage_object_key": "tracks/existing.mp3"}]
+            data=[{
+                "id": "track-existing",
+                "storage_object_key": "tracks/audio-v2/00000000-0000-4000-8000-000000000001/hash.opus",
+                "mime_type": "audio/ogg",
+                "metadata": {"audio_v2": {"processing_revision": 3, "standard_compliant": True}},
+            }]
         )
         def table(_name):
             return tracks
@@ -1287,17 +1336,14 @@ class AsyncTrackProcessingTests(unittest.TestCase):
             with open(path, "wb") as source:
                 source.write(b"\x00\x00\x00\x18ftypM4A ")
 
-        def transcode(_source, output):
-            with open(output, "wb") as encoded:
-                encoded.write(b"ID3-encoded")
+        profile = {"duration_seconds": 180, "extension": "opus", "mime_type": "audio/ogg"}
 
         with (
             patch.object(self.worker, "acquire_music_operation_slot", return_value="lease-upload"),
             patch.object(self.worker, "release_music_operation_slot") as release,
             patch.object(self.worker.s3, "download_file", side_effect=download_file),
             patch.object(self.worker.s3, "delete_object") as delete_object,
-            patch.object(self.worker, "uploaded_audio_duration_seconds", return_value=180),
-            patch.object(self.worker, "transcode_uploaded_audio", side_effect=transcode),
+            patch.object(self.worker, "prepare_audio_v2", side_effect=lambda source, _workdir: (source, profile)),
             patch.object(self.worker, "sha256_of", return_value="a" * 64),
             patch.object(self.worker.supabase, "table", side_effect=table),
             patch.object(self.worker, "attach_music_upload_track") as attach,
@@ -1480,24 +1526,30 @@ class AsyncTrackProcessingTests(unittest.TestCase):
             YT_PLAYER_CLIENTS="mweb,web_safari,default",
         )
         self.assertEqual(
-            worker.YT_PLAYER_CLIENTS[:4],
-            ["mweb", "default", "android_vr", "web_safari"],
+            worker.YT_PLAYER_CLIENTS[:5],
+            ["mweb", "default", "android_vr", "web_safari", "web_embedded"],
         )
 
         with patch.object(worker, "YOUTUBE_COOKIEFILE", "cookies.txt"):
             strategies = worker.youtube_download_strategies()
 
-        public = strategies[:4]
+        public = strategies[:5]
         self.assertEqual(
             [strategy.client for strategy in public],
-            ["mweb", "default", "android_vr", "web_safari"],
+            ["mweb", "default", "android_vr", "web_safari", "web_embedded"],
         )
         self.assertEqual(
             [strategy.use_pot_provider for strategy in public],
-            [True, False, False, True],
+            [True, False, False, True, False],
         )
         self.assertTrue(all(not strategy.use_cookie for strategy in public))
-        self.assertTrue(any(strategy.use_cookie for strategy in strategies[4:]))
+        self.assertTrue(any(strategy.use_cookie for strategy in strategies[5:]))
+        self.assertTrue(
+            any(
+                strategy.client == "web_embedded" and strategy.use_cookie
+                for strategy in strategies
+            )
+        )
         self.assertTrue(
             all(
                 strategy.client != "android_vr"
@@ -1541,6 +1593,7 @@ class AsyncTrackProcessingTests(unittest.TestCase):
                     "run_ytdlp_command",
                     side_effect=fake_run,
                 ),
+                patch.object(self.worker, "prepare_audio_v2", side_effect=lambda path, _workdir: (path, {})),
                 patch.object(self.worker, "log") as worker_log,
             ):
                 result = self.worker.download_one(
@@ -1601,6 +1654,7 @@ class AsyncTrackProcessingTests(unittest.TestCase):
                     "run_ytdlp_command",
                     side_effect=fake_run,
                 ),
+                patch.object(self.worker, "prepare_audio_v2", side_effect=lambda path, _workdir: (path, {})),
             ):
                 self.worker.download_one(
                     {"id": video_id},
@@ -1692,6 +1746,18 @@ class AsyncTrackProcessingTests(unittest.TestCase):
             RuntimeError("YOUTUBE_FORMAT_UNAVAILABLE: sem formato")
         )
         self.assertEqual(code, "YOUTUBE_FORMAT_UNAVAILABLE")
+
+    def test_removed_video_is_track_scoped_without_cookies(self):
+        with patch.object(self.worker, "YOUTUBE_COOKIEFILE", None):
+            code, message = self.worker.classify_error(
+                RuntimeError("ERROR: [youtube] abcdefghijk: Video unavailable")
+            )
+        self.assertEqual(code, "YOUTUBE_VIDEO_UNAVAILABLE")
+        self.assertIn("Faixa indisponível", message)
+        self.assertEqual(
+            self.worker.request_item_status_from_code(code),
+            "skipped",
+        )
 
     def test_transport_exception_type_is_classified_as_transient(self):
         class RemoteProtocolError(Exception):

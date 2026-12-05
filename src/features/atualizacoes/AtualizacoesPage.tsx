@@ -71,6 +71,7 @@ import {
   createAppRelease,
   getAppReleaseById,
   getCurrentAppRelease,
+  getRollbackPreview,
   listAppReleases,
   listAppNotices,
   listNoticeOperators,
@@ -104,6 +105,7 @@ import {
   type AppReleaseNote,
   type AppReleaseNoteInput,
   type NoticeSeverity,
+  type RollbackPreview,
   type NoticeStatus,
   type NoticeAcknowledgement,
   type ReleaseStatus,
@@ -307,6 +309,7 @@ export function AtualizacoesPage() {
     action: "approve" | "release" | "block" | "rollback";
   }>(null);
   const [blockReason, setBlockReason] = useState("");
+  const [rollbackConfirmation, setRollbackConfirmation] = useState("");
   const debouncedSearch = useDebounce(search, 350);
   const debouncedNoticeSearch = useDebounce(noticeSearch, 350);
   const noticeDialogOpen = Boolean(noticeDialog);
@@ -331,6 +334,12 @@ export function AtualizacoesPage() {
     queryKey: ["app-release-current"],
     queryFn: getCurrentAppRelease,
     staleTime: 30_000,
+  });
+  const rollbackPreviewQuery = useQuery({
+    queryKey: ["app-release-rollback-preview", confirm?.release.id],
+    queryFn: () => getRollbackPreview(confirm!.release.id),
+    enabled: confirm?.action === "rollback",
+    staleTime: 10_000,
   });
   const releaseNotesQuery = useQuery({
     queryKey: ["release-notes-list"],
@@ -442,7 +451,9 @@ export function AtualizacoesPage() {
       if (!confirm) return;
       if (confirm.action === "approve") return approveAppRelease(confirm.release.id);
       if (confirm.action === "release") return releaseAppRelease(confirm.release.id);
-      if (confirm.action === "rollback") return rollbackAppRelease(confirm.release.id);
+      if (confirm.action === "rollback") {
+        return rollbackAppRelease(confirm.release.id, rollbackConfirmation);
+      }
       return blockAppRelease(confirm.release.id, blockReason);
     },
     onSuccess: () => {
@@ -450,6 +461,7 @@ export function AtualizacoesPage() {
       toast.success("Ação registrada");
       setConfirm(null);
       setBlockReason("");
+      setRollbackConfirmation("");
     },
     onError: (err: unknown) => {
       invalidate();
@@ -998,8 +1010,16 @@ export function AtualizacoesPage() {
         confirm={confirm}
         reason={blockReason}
         onReasonChange={setBlockReason}
+        rollbackConfirmation={rollbackConfirmation}
+        onRollbackConfirmationChange={setRollbackConfirmation}
+        rollbackPreview={rollbackPreviewQuery.data ?? null}
+        rollbackPreviewLoading={rollbackPreviewQuery.isLoading}
+        rollbackPreviewError={rollbackPreviewQuery.error as Error | null}
         busy={actionMutation.isPending}
-        onCancel={() => setConfirm(null)}
+        onCancel={() => {
+          setConfirm(null);
+          setRollbackConfirmation("");
+        }}
         onConfirm={() => actionMutation.mutate()}
       />
     </>
@@ -2193,6 +2213,11 @@ function ConfirmActionDialog({
   confirm,
   reason,
   onReasonChange,
+  rollbackConfirmation,
+  onRollbackConfirmationChange,
+  rollbackPreview,
+  rollbackPreviewLoading,
+  rollbackPreviewError,
   busy,
   onCancel,
   onConfirm,
@@ -2200,6 +2225,11 @@ function ConfirmActionDialog({
   confirm: { release: AppRelease; action: "approve" | "release" | "block" | "rollback" } | null;
   reason: string;
   onReasonChange: (reason: string) => void;
+  rollbackConfirmation: string;
+  onRollbackConfirmationChange: (value: string) => void;
+  rollbackPreview: RollbackPreview | null;
+  rollbackPreviewLoading: boolean;
+  rollbackPreviewError: Error | null;
   busy: boolean;
   onCancel: () => void;
   onConfirm: () => void;
@@ -2217,7 +2247,7 @@ function ConfirmActionDialog({
     action === "release"
       ? "Após confirmar, os PCs passam a encontrar esta atualização ao abrir o Porter Music. A release anterior deste canal deixa de ser a atual."
       : action === "rollback"
-        ? "A versão atual será substituída por esta versão anterior em uma única transação."
+        ? "Será criada uma autorização de downgrade válida por 60 minutos. O app só instalará o artefato cuja versão e assinatura coincidirem."
         : action === "block"
           ? "A versão bloqueada não será entregue pelo endpoint interno."
           : "A versão ficará pronta para liberação, mas ainda não será entregue ao Worker.";
@@ -2291,6 +2321,42 @@ function ConfirmActionDialog({
           </div>
         )}
 
+        {action === "rollback" && release && (
+          <div className="grid gap-3 rounded-lg border border-warning/40 bg-warning/10 p-3 text-sm">
+            {rollbackPreviewLoading && (
+              <div className="flex items-center gap-2 text-muted-foreground">
+                <Loader2 className="h-4 w-4 animate-spin" /> Calculando impacto…
+              </div>
+            )}
+            {rollbackPreviewError && (
+              <p className="text-destructive">Não foi possível validar o rollback: {errorMessage(rollbackPreviewError)}</p>
+            )}
+            {rollbackPreview && (
+              <>
+                <div className="grid grid-cols-2 gap-2">
+                  <div><span className="text-muted-foreground">Versão atual</span><strong className="block">{rollbackPreview.from_version}</strong></div>
+                  <div><span className="text-muted-foreground">Destino</span><strong className="block">{rollbackPreview.target_version}</strong></div>
+                </div>
+                <p className="text-xs text-muted-foreground">
+                  {rollbackPreview.active_sessions_on_current} sessão(ões) ativa(s) informou(aram) a versão atual. PCs antigos que ainda não suportam o protocolo controlado não farão downgrade.
+                </p>
+                <div className="break-all font-mono text-[11px]">
+                  <span className="text-muted-foreground">SHA-512 autorizado: </span>{rollbackPreview.target_sha512}
+                </div>
+              </>
+            )}
+            <div className="grid gap-1.5">
+              <Label htmlFor="rollback-confirmation">Digite {release.version} para confirmar</Label>
+              <Input
+                id="rollback-confirmation"
+                value={rollbackConfirmation}
+                onChange={(event) => onRollbackConfirmationChange(event.target.value)}
+                autoComplete="off"
+              />
+            </div>
+          </div>
+        )}
+
         <AlertDialogFooter>
           <AlertDialogCancel disabled={busy}>Cancelar</AlertDialogCancel>
           <AlertDialogAction
@@ -2301,7 +2367,13 @@ function ConfirmActionDialog({
             disabled={
               busy ||
               (action === "block" && !reason.trim()) ||
-              (action === "release" && contractErrors.length > 0)
+              (action === "release" && contractErrors.length > 0) ||
+              (action === "rollback" && (
+                rollbackConfirmation.trim() !== release?.version ||
+                rollbackPreviewLoading ||
+                Boolean(rollbackPreviewError) ||
+                !rollbackPreview
+              ))
             }
             className={cn(action === "block" && "bg-destructive text-destructive-foreground hover:bg-destructive/90")}
           >

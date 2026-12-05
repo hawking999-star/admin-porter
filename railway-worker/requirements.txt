@@ -1,4 +1,4 @@
-yt-dlp[default]==2026.8.19
+yt-dlp[default]==2026.11.23
 SpotipyFree==1.9.14
 # Dependência importada pelo spotapi, mas não declarada no wheel do SpotipyFree.
 redis==8.1.0

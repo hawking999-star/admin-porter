@@ -316,7 +316,6 @@ function inputParams(input: AppReleaseInput) {
   return {
     p_title: input.title.trim() || null,
     p_release_notes: input.release_notes.trim() || null,
-    p_channel: input.channel.trim() || "stable",
     p_mandatory: input.mandatory,
     p_minimum_version: input.minimum_version.trim() || null,
     p_manifest_key: input.manifest_key.trim() || null,
@@ -535,6 +534,7 @@ export async function countAppReleaseStats(): Promise<AppReleaseStats> {
 export async function createAppRelease(input: AppReleaseInput): Promise<string> {
   const { data, error } = await supabase.rpc("create_app_release", {
     p_version: input.version?.trim(),
+    p_channel: input.channel.trim() || "stable",
     ...inputParams(input),
   });
   if (error) throw error;
@@ -584,9 +584,45 @@ export async function blockAppRelease(id: string, reason: string): Promise<void>
   if (error) throw error;
 }
 
-export async function rollbackAppRelease(id: string): Promise<void> {
-  const { error } = await supabase.rpc("rollback_app_release", { p_target_release_id: id });
+export type RollbackPreview = {
+  from_version: string;
+  target_version: string;
+  channel: string;
+  active_sessions_on_current: number;
+  target_sha512: string;
+  manifest_key: string;
+  installer_key: string;
+  blockmap_key: string;
+  size_bytes: number;
+  authorization_ttl_minutes: number;
+};
+
+export async function getRollbackPreview(id: string): Promise<RollbackPreview> {
+  const { data, error } = await supabase.rpc("get_app_release_rollback_preview", {
+    p_target_release_id: id,
+  });
   if (error) throw error;
+  return data as RollbackPreview;
+}
+
+export async function rollbackAppRelease(id: string, confirmationVersion: string): Promise<void> {
+  const gatewayUrl = String(import.meta.env.VITE_UPDATE_GATEWAY_URL || "").trim().replace(/\/$/, "");
+  if (!gatewayUrl) throw new Error("VITE_UPDATE_GATEWAY_URL não foi configurada. O rollback seguro foi bloqueado.");
+  const { data: sessionData, error: sessionError } = await supabase.auth.getSession();
+  if (sessionError || !sessionData.session?.access_token) throw sessionError ?? new Error("Sessão administrativa expirada.");
+  const response = await fetch(`${gatewayUrl}/admin/rollback`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${sessionData.session.access_token}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      target_release_id: id,
+      confirmation_version: confirmationVersion.trim(),
+    }),
+  });
+  const payload = await response.json().catch(() => null);
+  if (!response.ok) throw new Error(payload?.message || payload?.error || "O gateway recusou o rollback.");
 }
 
 export function releaseNoteFormErrors(input: AppReleaseNoteInput): string[] {

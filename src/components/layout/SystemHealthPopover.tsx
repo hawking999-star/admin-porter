@@ -47,7 +47,7 @@ function HealthRow({
 
 export function SystemHealthPopover() {
   const health = useQuery({
-    queryKey: ["integration-status"],
+    queryKey: ["operational-health"],
     queryFn: getOperationalHealth,
     staleTime: 30_000,
     refetchInterval: 60_000,

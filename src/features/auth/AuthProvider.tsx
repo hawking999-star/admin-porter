@@ -95,6 +95,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     let mounted = true;
     let requestedUserId: string | null = null;
+    let currentSession: Session | null = null;
+    let currentProfile: AdminUser | null = null;
+    let validating = false;
     const timers = new Set<ReturnType<typeof setTimeout>>();
 
     async function loadSession(nextSession: Session | null, loadId: number) {
@@ -102,41 +105,61 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         const result = await fetchAdminUser(nextSession);
         if (!mounted || loadId !== loadIdRef.current) return;
 
+        if (currentProfile && JSON.stringify(currentProfile) !== JSON.stringify(result.adminUser)) {
+          await queryClient.cancelQueries();
+          if (!mounted || loadId !== loadIdRef.current) return;
+          queryClient.clear();
+        }
+        currentProfile = result.adminUser;
+
         loadedUserIdRef.current = nextSession?.user?.id ?? null;
-        setSession(nextSession);
+        setSession(currentSession);
         setAdminUser(result.adminUser);
         setPermissionError(result.permissionError);
       } catch (err) {
         if (!mounted || loadId !== loadIdRef.current) return;
 
         loadedUserIdRef.current = nextSession?.user?.id ?? null;
-        setSession(nextSession);
+        setSession(currentSession);
         setAdminUser(null);
+        currentProfile = null;
+        void queryClient.cancelQueries();
+        queryClient.clear();
         setPermissionError("Você não tem permissão para acessar o PTM ADMIN.");
         setAuthError(err instanceof Error ? err.message : "Falha ao validar o acesso administrativo.");
       } finally {
-        if (mounted && loadId === loadIdRef.current) setLoading(false);
+        if (mounted && loadId === loadIdRef.current) {
+          validating = false;
+          setLoading(false);
+        }
       }
     }
 
-    function acceptSession(next: Session | null) {
+    function acceptSession(next: Session | null, revalidate = false) {
       if (!mounted) return;
       const nextUserId = next?.user?.id ?? null;
+      currentSession = next;
+      const sameUser = Boolean(nextUserId && nextUserId === requestedUserId && nextUserId === loadedUserIdRef.current);
       // Mesmo usuário (token renovado ou volta para a aba): atualiza a sessão
-      // em silêncio, sem voltar para a tela de "Carregando" nem refazer as consultas.
-      if (nextUserId && nextUserId === requestedUserId && nextUserId === loadedUserIdRef.current) {
+      // em silêncio e revalida o perfil sem desmontar a tela ou descartar
+      // consultas quando as permissões continuam iguais.
+      if (sameUser) {
         setSession(next);
-        return;
+        if (!revalidate || validating) return;
       }
 
       // Bloqueia a tela e invalida respostas antigas antes de adiar a consulta
       // ao perfil (consultas Supabase não devem rodar dentro do callback de auth).
       const loadId = ++loadIdRef.current;
-      setLoading(true);
+      validating = true;
+      if (!sameUser) setLoading(true);
       setAuthError(null);
-      setAdminUser(null);
-      setSession(null);
-      loadedUserIdRef.current = null;
+      if (!sameUser) {
+        setAdminUser(null);
+        currentProfile = null;
+        setSession(null);
+        loadedUserIdRef.current = null;
+      }
       if (nextUserId !== requestedUserId || nextUserId === null) {
         void queryClient.cancelQueries();
         queryClient.clear();
@@ -151,8 +174,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
     const initialLoadId = loadIdRef.current;
     const { data: sub } = supabase.auth.onAuthStateChange((_event, next) => {
-      acceptSession(next);
+      acceptSession(next, true);
     });
+    const revalidate = () => {
+      if (currentSession && !validating) acceptSession(currentSession, true);
+    };
+    const refreshTimer = setInterval(revalidate, 30_000);
+    window.addEventListener("focus", revalidate);
+    window.addEventListener("online", revalidate);
     // Uma leitura inicial atrasada não pode desfazer um login/logout mais recente.
     void supabase.auth.getSession().then(({ data, error }) => {
       if (!mounted || loadIdRef.current !== initialLoadId) return;
@@ -169,6 +198,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       ++loadIdRef.current;
       loadedUserIdRef.current = null;
       timers.forEach(clearTimeout);
+      clearInterval(refreshTimer);
+      window.removeEventListener("focus", revalidate);
+      window.removeEventListener("online", revalidate);
       sub.subscription.unsubscribe();
     };
   }, [queryClient]);

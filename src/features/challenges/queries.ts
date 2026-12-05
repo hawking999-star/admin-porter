@@ -21,8 +21,6 @@ export const CHALLENGE_STATUSES = [
 
 export const CHALLENGE_KINDS = [
   { value: "multiple_choice", label: "Múltipla escolha" },
-  { value: "text", label: "Texto" },
-  { value: "numeric", label: "Numérico" },
 ] as const;
 
 export type ChallengeStatus = (typeof CHALLENGE_STATUSES)[number]["value"];

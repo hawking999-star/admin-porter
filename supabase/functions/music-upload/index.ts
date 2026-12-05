@@ -1,6 +1,12 @@
-import { HeadObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
+import {
+  DeleteObjectCommand,
+  HeadObjectCommand,
+  ListObjectsV2Command,
+  PutObjectCommand,
+  S3Client,
+} from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
-import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+import { createClient } from "@supabase/supabase-js";
 
 type PrepareBody = {
   action: "prepare";
@@ -15,6 +21,34 @@ type PrepareBody = {
 type CompleteBody = {
   action: "complete";
   session_id?: string;
+};
+
+type RecoverPendingBody = {
+  action: "recover_pending";
+};
+
+type RemediationPrepareBody = {
+  action: "remediation_prepare";
+  queue_id?: string;
+  sha256?: string;
+  extension?: string;
+  mime?: string;
+  size_bytes?: number;
+};
+
+type RemediationCompleteBody = {
+  action: "remediation_complete";
+  queue_id?: string;
+  object_key?: string;
+  sha256?: string;
+  mime?: string;
+  size_bytes?: number;
+  audio_profile?: Record<string, unknown>;
+};
+
+type RemediationCleanupBody = {
+  action: "remediation_cleanup";
+  deletion_id?: string;
 };
 
 type UploadTarget = {
@@ -35,7 +69,8 @@ type UploadSession = {
 };
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-const MAX_UPLOAD_BYTES = 50 * 1024 * 1024;
+const MAX_UPLOAD_BYTES = 40 * 1024 * 1024;
+const R2_HARD_CAP_BYTES = 9_500_000_000;
 
 function requiredEnv(name: string) {
   const value = Deno.env.get(name)?.trim();
@@ -105,6 +140,8 @@ function publicError(error: unknown) {
     "music_upload_session_already_used",
     "music_upload_session_expired",
     "music_upload_size_mismatch",
+    "R2_STORAGE_CAPACITY_LIMIT",
+    "PRINCIPAL_TRACK_LIMIT_REACHED",
     "fora_do_escopo_da_unidade",
     "permissao_insuficiente",
     "acesso_negado",
@@ -124,6 +161,7 @@ function statusForCode(code: string) {
   if (code.includes("not_found")) return 404;
   if (code.includes("already_used")) return 409;
   if (code.includes("expired")) return 410;
+  if (code === "R2_STORAGE_CAPACITY_LIMIT") return 507;
   if (code === "music_upload_unavailable") return 503;
   return 400;
 }
@@ -135,16 +173,59 @@ function authHeader(req: Request) {
 }
 
 function r2Client() {
+  let accessKeyId = requiredEnv("R2_ACCESS_KEY_ID");
+  let secretAccessKey = requiredEnv("R2_SECRET_ACCESS_KEY");
+  // The original project was provisioned once with both values inverted.
+  // R2 access IDs are 32 chars and secret keys are 64 chars. Normalize only
+  // that unambiguous legacy shape; correctly configured secrets are untouched.
+  if (accessKeyId.length === 64 && secretAccessKey.length === 32) {
+    [accessKeyId, secretAccessKey] = [secretAccessKey, accessKeyId];
+  }
+  if (accessKeyId.length !== 32 || secretAccessKey.length !== 64) {
+    throw new Error(
+      `R2_CREDENTIAL_SHAPE_INVALID access_length=${accessKeyId.length} secret_length=${secretAccessKey.length}`,
+    );
+  }
   return new S3Client({
     region: "auto",
     endpoint: `https://${requiredEnv("R2_ACCOUNT_ID")}.r2.cloudflarestorage.com`,
     requestChecksumCalculation: "WHEN_REQUIRED",
     responseChecksumValidation: "WHEN_REQUIRED",
     credentials: {
-      accessKeyId: requiredEnv("R2_ACCESS_KEY_ID"),
-      secretAccessKey: requiredEnv("R2_SECRET_ACCESS_KEY"),
+      accessKeyId,
+      secretAccessKey,
     },
   });
+}
+
+function r2MaxBucketBytes() {
+  const raw = Deno.env.get("R2_MAX_BUCKET_BYTES")?.trim() ?? String(R2_HARD_CAP_BYTES);
+  const value = Number(raw);
+  if (!Number.isSafeInteger(value) || value < 0) throw new Error("R2_MAX_BUCKET_BYTES_INVALID");
+  return Math.min(value > 0 ? value : R2_HARD_CAP_BYTES, R2_HARD_CAP_BYTES);
+}
+
+async function r2BucketSizeBytes(client = r2Client()) {
+  let total = 0;
+  let continuationToken: string | undefined;
+  do {
+    const page = await client.send(new ListObjectsV2Command({
+      Bucket: requiredEnv("R2_BUCKET"),
+      ContinuationToken: continuationToken,
+    }));
+    total += (page.Contents ?? []).reduce((sum, item) => sum + Number(item.Size ?? 0), 0);
+    continuationToken = page.IsTruncated ? page.NextContinuationToken : undefined;
+  } while (continuationToken);
+  return total;
+}
+
+async function assertR2Capacity(additionalBytes: number) {
+  const limit = r2MaxBucketBytes();
+  if (limit <= 0) return;
+  const current = await r2BucketSizeBytes();
+  if (current + Math.max(0, additionalBytes) > limit) {
+    throw new Error("R2_STORAGE_CAPACITY_LIMIT");
+  }
 }
 
 async function authenticatedClient(req: Request) {
@@ -175,6 +256,7 @@ async function createUploadSession(req: Request, body: UploadTarget) {
     throw new Error("music_upload_size_invalid");
   }
   const client = await authenticatedClient(req);
+  await assertR2Capacity(sizeBytes);
   const rpcName = itemId ? "admin_prepare_music_upload" : "admin_prepare_library_music_upload";
   const target = itemId ? { p_item_id: itemId } : { p_playlist_id: playlistId };
   const { data, error } = await client.rpc(rpcName, {
@@ -186,6 +268,26 @@ async function createUploadSession(req: Request, body: UploadTarget) {
   });
   if (error) throw error;
   return data as UploadSession;
+}
+
+async function requireServiceAuthorization(req: Request) {
+  const token = authHeader(req).replace(/^Bearer\s+/i, "");
+  const publishableKey = Deno.env.get("SUPABASE_ANON_KEY") ?? Deno.env.get("SUPABASE_PUBLISHABLE_KEY");
+  if (!publishableKey) throw new Error("MISSING_ENV_SUPABASE_ANON_KEY");
+  const verifier = createClient(requiredEnv("SUPABASE_URL"), publishableKey, {
+    global: { headers: { Authorization: `Bearer ${token}` } },
+    auth: { persistSession: false, autoRefreshToken: false },
+  });
+  // This table grants access only to service_role. The database verifies the
+  // JWT before RLS/grants are evaluated, so a forged role claim is rejected.
+  const { error } = await verifier.from("audio_remediation_queue").select("id").limit(1);
+  if (error) throw new Error("acesso_negado");
+}
+
+function serviceClient() {
+  return createClient(requiredEnv("SUPABASE_URL"), serviceKey(), {
+    auth: { persistSession: false, autoRefreshToken: false },
+  });
 }
 
 async function prepare(req: Request, body: PrepareBody, origin: string | null) {
@@ -239,98 +341,122 @@ async function queueCompletedUpload(req: Request, sessionId: string) {
 async function complete(req: Request, body: CompleteBody, origin: string | null) {
   if (!body.session_id) throw new Error("music_upload_session_not_found");
   const queued = await queueCompletedUpload(req, body.session_id);
-  return response(origin, queued, 202);
+  return response(origin, { ...queued, status: "queued" }, 202);
 }
 
-function sha256Hex(buffer: ArrayBuffer) {
-  return crypto.subtle.digest("SHA-256", buffer).then((digest) =>
-    Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("")
-  );
+async function recoverPending(req: Request, origin: string | null) {
+  await requireServiceAuthorization(req);
+  return response(origin, { status: "worker_required" }, 202);
 }
 
-async function completeThroughSupabaseStorage(
-  service: SupabaseClient,
-  session: UploadSession,
-  target: UploadTarget,
-  file: File,
-  bytes: ArrayBuffer,
-) {
-  if (!target.item_id) throw new Error("music_upload_item_not_found");
-  if (file.type !== "audio/mpeg") throw new Error("music_upload_mime_invalid");
+const REMEDIATION_FORMATS: Record<string, string> = {
+  opus: "audio/ogg",
+};
 
-  const { data: item, error: itemError } = await service
-    .from("playlist_request_tracks")
-    .select("id,title,artists,duration_ms")
-    .eq("id", target.item_id)
-    .single();
-  if (itemError || !item) throw itemError ?? new Error("music_upload_item_not_found");
-
-  const bucket = "music-fallback";
-  const { data: existingBucket } = await service.storage.getBucket(bucket);
-  if (!existingBucket) {
-    const { error: bucketError } = await service.storage.createBucket(bucket, {
-      public: true,
-      fileSizeLimit: MAX_UPLOAD_BYTES,
-      allowedMimeTypes: ["audio/mpeg"],
-    });
-    if (bucketError && !/already exists/i.test(bucketError.message)) throw bucketError;
+async function remediationPrepare(req: Request, body: RemediationPrepareBody, origin: string | null) {
+  await requireServiceAuthorization(req);
+  const queueId = body.queue_id?.trim() ?? "";
+  const sha256 = body.sha256?.trim().toLowerCase() ?? "";
+  const extension = body.extension?.trim().toLowerCase() ?? "";
+  const mime = body.mime?.trim().toLowerCase() ?? "";
+  const sizeBytes = Number(body.size_bytes);
+  if (!UUID_PATTERN.test(queueId)) throw new Error("audio_remediation_not_found");
+  if (!/^[0-9a-f]{64}$/.test(sha256)) throw new Error("audio_remediation_hash_invalid");
+  if (REMEDIATION_FORMATS[extension] !== mime) throw new Error("audio_remediation_format_invalid");
+  if (!Number.isSafeInteger(sizeBytes) || sizeBytes < 1 || sizeBytes > MAX_UPLOAD_BYTES) {
+    throw new Error("audio_remediation_size_invalid");
   }
+  await assertR2Capacity(sizeBytes);
+  const service = serviceClient();
+  const { data: claim, error } = await service.rpc("worker_claim_audio_remediation", { p_queue_id: queueId });
+  if (error) throw error;
+  if (claim?.already_completed) return response(origin, { status: "already_completed", ...claim }, 200);
+  const objectKey = `tracks/audio-v2/${claim.track_id}/${sha256}.${extension}`;
+  const uploadUrl = await getSignedUrl(r2Client(), new PutObjectCommand({
+    Bucket: requiredEnv("R2_BUCKET"), Key: objectKey, ContentType: mime,
+    Metadata: {
+      "processing-version": "audio-v2",
+      "processing-revision": "3",
+      "content-sha256": sha256,
+    },
+  }), { expiresIn: 900 });
+  return response(origin, {
+    status: "prepared", queue_id: queueId, track_id: claim.track_id,
+    object_key: objectKey, upload_url: uploadUrl,
+    required_headers: { "Content-Type": mime }, expires_in: 900,
+  });
+}
 
-  const digest = await sha256Hex(bytes);
-  const objectKey = `tracks/upload-${digest.slice(0, 32)}.mp3`;
-  const { error: uploadError } = await service.storage.from(bucket).upload(
-    objectKey,
-    new Uint8Array(bytes),
-    { contentType: "audio/mpeg", upsert: false },
-  );
-  if (uploadError && !/already exists|duplicate/i.test(uploadError.message)) throw uploadError;
-  const publicUrl = service.storage.from(bucket).getPublicUrl(objectKey).data.publicUrl;
-  const artists = Array.isArray(item.artists) ? item.artists.join(", ") : String(item.artists ?? "");
-  const { data: track, error: trackError } = await service
-    .from("tracks")
-    .upsert({
-      title: String(item.title || file.name).slice(0, 300),
-      artist: artists.slice(0, 300) || null,
-      duration_ms: Number(item.duration_ms) || null,
-      storage_object_key: `supabase-storage/${bucket}/${objectKey}`,
-      content_hash: digest,
-      mime_type: "audio/mpeg",
-      status: "available",
-      metadata: {
-        source: "admin_upload",
-        storage_provider: "supabase_storage",
-        public_url: publicUrl,
-        size_bytes: file.size,
-        content_sha256: digest,
-        rights_attested: true,
-        upload_session_id: session.session_id,
-      },
-    }, { onConflict: "storage_object_key" })
-    .select("id")
-    .single();
-  if (trackError || !track?.id) throw trackError ?? new Error("music_upload_track_create_failed");
+async function remediationComplete(req: Request, body: RemediationCompleteBody, origin: string | null) {
+  await requireServiceAuthorization(req);
+  const queueId = body.queue_id?.trim() ?? "";
+  const objectKey = body.object_key?.trim() ?? "";
+  const sha256 = body.sha256?.trim().toLowerCase() ?? "";
+  const mime = body.mime?.trim().toLowerCase() ?? "";
+  const sizeBytes = Number(body.size_bytes);
+  if (!UUID_PATTERN.test(queueId) || !/^tracks\/audio-v2\/[0-9a-f-]{36}\/[0-9a-f]{64}\.opus$/.test(objectKey)) {
+    throw new Error("audio_remediation_key_invalid");
+  }
+  if (!/^[0-9a-f]{64}$/.test(sha256) || !objectKey.includes(`/${sha256}.`)) {
+    throw new Error("audio_remediation_hash_invalid");
+  }
+  const head = await r2Client().send(new HeadObjectCommand({ Bucket: requiredEnv("R2_BUCKET"), Key: objectKey }));
+  if (Number(head.ContentLength ?? -1) !== sizeBytes) throw new Error("audio_remediation_size_invalid");
+  if ((head.ContentType ?? "").toLowerCase() !== mime) throw new Error("audio_remediation_format_invalid");
+  const publicUrl = `${requiredEnv("R2_PUBLIC_BASE_URL").replace(/\/$/, "")}/${objectKey}`;
+  const service = serviceClient();
+  const { data, error } = await service.rpc("worker_complete_audio_remediation", {
+    p_queue_id: queueId,
+    p_new_storage_object_key: objectKey,
+    p_public_url: publicUrl,
+    p_content_sha256: sha256,
+    p_mime_type: mime,
+    p_size_bytes: sizeBytes,
+    p_audio_profile: body.audio_profile ?? {},
+  });
+  if (error) throw error;
+  return response(origin, { status: "completed", ...data }, 200);
+}
 
-  const { data: queued, error: queueError } = await service.rpc("worker_complete_music_upload_session", {
-    p_session_id: session.session_id,
-    p_verified_size_bytes: file.size,
-    p_etag: `supabase-storage:${digest}`,
-  });
-  if (queueError || !queued?.task_id) throw queueError ?? new Error("music_upload_task_create_failed");
-  const { error: attachError } = await service.rpc("worker_attach_music_upload_track", {
-    p_task_id: queued.task_id,
-    p_track_id: track.id,
-  });
-  if (attachError) throw attachError;
-  const { error: finishError } = await service.rpc("worker_finish_music_upload_task", {
-    p_task_id: queued.task_id,
-    p_success: true,
-    p_track_id: track.id,
-    p_content_sha256: digest,
-    p_error_code: null,
-    p_error_message: null,
-  });
-  if (finishError) throw finishError;
-  return { task_id: queued.task_id, status: "completed", storage_provider: "supabase_storage" };
+async function remediationCleanup(req: Request, body: RemediationCleanupBody, origin: string | null) {
+  await requireServiceAuthorization(req);
+  const deletionId = body.deletion_id?.trim() ?? "";
+  if (!UUID_PATTERN.test(deletionId)) throw new Error("audio_remediation_deletion_not_found");
+  const service = serviceClient();
+  const { data: rows, error } = await service.from("audio_replaced_object_deletions")
+    .select("id,storage_object_key,status,attempts").eq("id", deletionId).limit(1);
+  if (error || !rows?.length) throw error ?? new Error("audio_remediation_deletion_not_found");
+  const item = rows[0];
+  if (item.status === "deleted" || item.status === "cancelled") {
+    return response(origin, { status: item.status, idempotent: true }, 200);
+  }
+  const { count, error: referenceError } = await service.from("tracks")
+    .select("id", { count: "exact", head: true }).eq("storage_object_key", item.storage_object_key);
+  if (referenceError) throw referenceError;
+  if ((count ?? 0) > 0) {
+    await service.from("audio_replaced_object_deletions").update({
+      status: "cancelled", last_error: "OBJECT_STILL_REFERENCED", updated_at: new Date().toISOString(),
+    }).eq("id", deletionId);
+    return response(origin, { status: "cancelled", reason: "OBJECT_STILL_REFERENCED" }, 409);
+  }
+  await service.from("audio_replaced_object_deletions").update({
+    status: "deleting", attempts: Number(item.attempts ?? 0) + 1, updated_at: new Date().toISOString(),
+  }).eq("id", deletionId);
+  try {
+    await r2Client().send(new DeleteObjectCommand({
+      Bucket: requiredEnv("R2_BUCKET"), Key: String(item.storage_object_key),
+    }));
+    await service.from("audio_replaced_object_deletions").update({
+      status: "deleted", last_error: null, updated_at: new Date().toISOString(),
+    }).eq("id", deletionId);
+    return response(origin, { status: "deleted", idempotent: false }, 200);
+  } catch (cleanupError) {
+    await service.from("audio_replaced_object_deletions").update({
+      status: "error", last_error: publicDiagnostic(cleanupError),
+      next_attempt_at: new Date(Date.now() + 5 * 60 * 1000).toISOString(), updated_at: new Date().toISOString(),
+    }).eq("id", deletionId);
+    throw cleanupError;
+  }
 }
 
 async function directUpload(req: Request, form: FormData, origin: string | null) {
@@ -340,7 +466,7 @@ async function directUpload(req: Request, form: FormData, origin: string | null)
     item_id: String(form.get("item_id") ?? "") || undefined,
     playlist_id: String(form.get("playlist_id") ?? "") || undefined,
     filename: file.name,
-    mime: file.type,
+    mime: String(form.get("mime") ?? file.type),
     size_bytes: file.size,
     rights_statement: String(form.get("rights_statement") ?? ""),
   };
@@ -355,14 +481,12 @@ async function directUpload(req: Request, form: FormData, origin: string | null)
       ContentLength: session.declared_size_bytes,
     }));
   } catch (error) {
-    const service = createClient(requiredEnv("SUPABASE_URL"), serviceKey(), {
-      auth: { persistSession: false, autoRefreshToken: false },
-    });
-    const completed = await completeThroughSupabaseStorage(service, session, target, file, bytes);
-    return response(origin, completed, 200);
+    // Audio v2 must be inspected by ffprobe/FFmpeg in the Railway worker. A
+    // storage fallback cannot prove codec, duration, loudness or true peak.
+    throw error;
   }
   const queued = await queueCompletedUpload(req, session.session_id);
-  return response(origin, queued, 202);
+  return response(origin, { ...queued, status: "queued" }, 202);
 }
 
 Deno.serve(async (req) => {
@@ -377,9 +501,14 @@ Deno.serve(async (req) => {
       if (form.get("action") === "direct_upload") return await directUpload(req, form, origin);
       return response(origin, { error: "invalid_action" }, 400);
     }
-    const body = await req.json() as PrepareBody | CompleteBody;
+    const body = await req.json() as PrepareBody | CompleteBody | RecoverPendingBody |
+      RemediationPrepareBody | RemediationCompleteBody | RemediationCleanupBody;
     if (body.action === "prepare") return await prepare(req, body, origin);
     if (body.action === "complete") return await complete(req, body, origin);
+    if (body.action === "recover_pending") return await recoverPending(req, origin);
+    if (body.action === "remediation_prepare") return await remediationPrepare(req, body, origin);
+    if (body.action === "remediation_complete") return await remediationComplete(req, body, origin);
+    if (body.action === "remediation_cleanup") return await remediationCleanup(req, body, origin);
     return response(origin, { error: "invalid_action" }, 400);
   } catch (error) {
     const code = publicError(error);

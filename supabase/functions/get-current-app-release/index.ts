@@ -16,6 +16,10 @@ type AppReleaseRow = {
   sha512: string;
   size_bytes: number;
   released_at: string;
+  rollback_authorization_id: string | null;
+  rollback_from_version: string | null;
+  rollback_authorized_until: string | null;
+  rollback_authorized_sha512: string | null;
 };
 
 function response(body: unknown, status = 200) {
@@ -91,7 +95,7 @@ Deno.serve(async (req) => {
   const { data, error } = await supabase
     .from("app_releases")
     .select(
-      "id, version, channel, status, is_current, mandatory, minimum_version, title, release_notes, manifest_key, installer_key, blockmap_key, sha512, size_bytes, released_at",
+      "id, version, channel, status, is_current, mandatory, minimum_version, title, release_notes, manifest_key, installer_key, blockmap_key, sha512, size_bytes, released_at, rollback_authorization_id, rollback_from_version, rollback_authorized_until, rollback_authorized_sha512",
     )
     .eq("channel", channel)
     .eq("status", "released")
@@ -134,5 +138,9 @@ Deno.serve(async (req) => {
     sha512: data.sha512,
     size_bytes: data.size_bytes,
     released_at: data.released_at,
+    rollback_authorization_id: data.rollback_authorization_id,
+    rollback_from_version: data.rollback_from_version,
+    rollback_authorized_until: data.rollback_authorized_until,
+    rollback_authorized_sha512: data.rollback_authorized_sha512,
   });
 });

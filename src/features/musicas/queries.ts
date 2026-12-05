@@ -491,6 +491,23 @@ type PreparedMusicUpload = {
   required_headers: Record<string, string>;
 };
 
+type QueuedMusicUpload = {
+  task_id: string;
+  status: "queued";
+};
+
+function audioUploadMime(file: File): string {
+  const extension = file.name.split(".").pop()?.toLowerCase();
+  if (extension === "mp3") return "audio/mpeg";
+  if (extension === "m4a") return "audio/mp4";
+  if (extension === "aac") return "audio/aac";
+  if (extension === "ogg" || extension === "opus") return "audio/ogg";
+  if (extension === "webm") return "audio/webm";
+  if (extension === "wav") return "audio/wav";
+  if (extension === "flac") return "audio/flac";
+  return file.type || "application/octet-stream";
+}
+
 export async function uploadPlaylistRequestItem(
   itemId: string,
   file: File,
@@ -509,7 +526,7 @@ async function uploadMusicFile(
       action: "prepare",
       ...target,
       filename: file.name,
-      mime: file.type,
+      mime: audioUploadMime(file),
       size_bytes: file.size,
       rights_statement: rightsStatement,
     },
@@ -535,8 +552,9 @@ async function uploadMusicFile(
     if ("item_id" in target) form.append("item_id", target.item_id);
     else form.append("playlist_id", target.playlist_id);
     form.append("rights_statement", rightsStatement);
+    form.append("mime", audioUploadMime(file));
     form.append("file", file, file.name);
-    const { error: directError } = await supabase.functions.invoke("music-upload", { body: form });
+    const { data: queued, error: directError } = await supabase.functions.invoke<QueuedMusicUpload>("music-upload", { body: form });
     if (directError) {
       const context = (directError as { context?: unknown }).context;
       if (context instanceof Response) {
@@ -549,13 +567,15 @@ async function uploadMusicFile(
       }
       throw directError;
     }
+    if (!queued?.task_id || queued.status !== "queued") throw new Error("MUSIC_UPLOAD_QUEUE_INVALID_RESPONSE");
     return;
   }
 
-  const { error: completeError } = await supabase.functions.invoke("music-upload", {
+  const { data: queued, error: completeError } = await supabase.functions.invoke<QueuedMusicUpload>("music-upload", {
     body: { action: "complete", session_id: data.session_id },
   });
   if (completeError) throw completeError;
+  if (!queued?.task_id || queued.status !== "queued") throw new Error("MUSIC_UPLOAD_QUEUE_INVALID_RESPONSE");
 }
 
 export async function uploadMusicFilesToPlaylist(
@@ -714,6 +734,121 @@ export async function retryMusicStorageDeletionJobs(): Promise<number> {
   return Number(result.requeued ?? 0);
 }
 
+export type AudioQualityTrack = {
+  id: string;
+  title: string;
+  artist: string | null;
+  mime_type: string | null;
+  codec: string | null;
+  bitrate: number | null;
+  sample_rate: number | null;
+  channels: number | null;
+  loudness_lufs: number | null;
+  true_peak_dbfs: number | null;
+  loudness_gain_db: number | null;
+  source: string | null;
+  processing_version: string;
+  processing_revision: number;
+  standard_compliant: boolean;
+  target_bitrate: number | null;
+  bitrate_mode: string | null;
+  normalization_target_lufs: number | null;
+  true_peak_target_dbtp: number | null;
+  audit_status: string;
+  storage_object_key: string;
+  updated_at: string;
+};
+
+export type AudioProcessingTrack = AudioQualityTrack & {
+  duration_ms: number | null;
+  size_bytes: number | null;
+  content_hash: string | null;
+  public_url: string | null;
+  queue_status: "queued" | "processing" | "validated" | "legacy_reviewed" | "failed" | "pending";
+  attempts: number;
+  error_code: string | null;
+  error_message: string | null;
+  old_storage_object_key: string | null;
+  new_storage_object_key: string | null;
+  queue_created_at: string | null;
+  queue_updated_at: string | null;
+};
+
+export async function listAudioProcessingTracks(input: {
+  page: number;
+  pageSize: number;
+  search?: string;
+  status?: string;
+}): Promise<PaginatedResult<AudioProcessingTrack>> {
+  const { data, error } = await supabase.rpc("admin_audio_processing_page", {
+    p_search: input.search?.trim() || null,
+    p_status: input.status && input.status !== "all" ? input.status : null,
+    p_limit: input.pageSize,
+    p_offset: (input.page - 1) * input.pageSize,
+  });
+  if (error) throw error;
+  const payload = (data ?? {}) as { rows?: AudioProcessingTrack[]; total?: number };
+  return { rows: Array.isArray(payload.rows) ? payload.rows : [], total: Number(payload.total ?? 0) };
+}
+
+export async function listAudioQualityTracks(): Promise<PaginatedResult<AudioQualityTrack>> {
+  const { data, error } = await supabase.rpc("admin_audio_quality_page", { p_limit: 50, p_offset: 0 });
+  if (error) throw error;
+  const payload = (data ?? {}) as { rows?: AudioQualityTrack[]; total?: number };
+  return { rows: Array.isArray(payload.rows) ? payload.rows : [], total: Number(payload.total ?? 0) };
+}
+
+export async function enqueueAudioReprocess(trackId: string): Promise<{ queued: boolean; status: string }> {
+  const { data, error } = await supabase.rpc("admin_enqueue_audio_reprocess", { p_track_id: trackId });
+  if (error) throw error;
+  return data as { queued: boolean; status: string };
+}
+
+export type AudioRevision3BatchResult = {
+  queued: number;
+  status?: "waiting_cleanup" | "waiting_batch";
+  pending_deletions?: number;
+  active_remediations?: number;
+  track_ids?: string[];
+  batch_limit?: number;
+};
+
+export async function enqueueAudioRevision3Batch(limit: 10 | 25): Promise<AudioRevision3BatchResult> {
+  const { data, error } = await supabase.rpc("admin_enqueue_audio_revision3_batch", { p_limit: limit });
+  if (error) throw error;
+  return data as AudioRevision3BatchResult;
+}
+
+export type PlaylistPolicy = {
+  unit_id: string | null;
+  global_policy: { principal_track_limit: number; secondary_playlist_limit: number };
+  unit_override: { principal_track_limit: number; secondary_playlist_limit: number } | null;
+  effective_policy: { principal_track_limit: number; secondary_playlist_limit: number; source: "default" | "global" | "unit" };
+  can_edit: boolean;
+};
+
+export async function getPlaylistPolicy(unitId: string | null): Promise<PlaylistPolicy> {
+  const { data, error } = await supabase.rpc("admin_get_playlist_policy", { p_unit_id: unitId });
+  if (error) throw error;
+  return data as PlaylistPolicy;
+}
+
+export async function setPlaylistPolicy(input: { unitId: string | null; principalTrackLimit: number; secondaryPlaylistLimit: number }): Promise<PlaylistPolicy> {
+  const { data, error } = await supabase.rpc("admin_set_playlist_policy", {
+    p_unit_id: input.unitId,
+    p_principal_track_limit: input.principalTrackLimit,
+    p_secondary_playlist_limit: input.secondaryPlaylistLimit,
+  });
+  if (error) throw error;
+  return data as PlaylistPolicy;
+}
+
+export async function clearPlaylistPolicyOverride(unitId: string): Promise<PlaylistPolicy> {
+  const { data, error } = await supabase.rpc("admin_clear_playlist_policy_override", { p_unit_id: unitId });
+  if (error) throw error;
+  return data as PlaylistPolicy;
+}
+
 export type MusicTrack = {
   playlist_track_id: string;
   track_id: string;
@@ -759,7 +894,7 @@ export type OperatorRequestHistory = {
   playlist_id: string;
   name: string;
   type: PlaylistType;
-  approval_status: PlaylistApproval;
+  approval_status: PlaylistApproval | "superseded";
   import_status: PlaylistImportStatus;
   source_url: string | null;
   submitted_at: string | null;

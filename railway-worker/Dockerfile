@@ -2,7 +2,7 @@ FROM denoland/deno:bin-2.9.6 AS deno
 
 FROM python:3.12-slim
 
-# ffmpeg converte o áudio em mp3; Deno resolve os desafios JavaScript que o
+# ffmpeg normaliza e converte todo áudio para Ogg Opus; Deno resolve os desafios JavaScript que o
 # yt-dlp exige para expor todos os formatos do YouTube.
 COPY --from=deno /deno /usr/local/bin/deno
 

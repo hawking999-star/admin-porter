@@ -7,7 +7,7 @@ coloca um pedido na fila (`download_jobs`) e este worker faz o resto sozinho:
 1. Lê o link do YouTube ou os metadados do Spotify (até `MAX_TRACKS` faixas).
 2. Para Spotify, usa o cliente leve SpotipyFree apenas para ler metadados atuais.
 3. Encaminha a URL canônica resolvida para o mesmo downloader do YouTube usado por links diretos.
-4. Baixa cada música do YouTube em mp3, garantindo **no máximo 15 MB** por faixa.
+4. Baixa o melhor áudio compatível e preserva MP3, AAC/M4A, Opus/WebM/Ogg, Vorbis ou FLAC; WAV vira FLAC, com **no máximo 40 MiB** por faixa.
 5. Sobe cada arquivo pro **Cloudflare R2**.
 6. Grava tudo nas tabelas `tracks` e `playlist_tracks` do Supabase.
 6. Processa a fila backend de exclusões R2; só remove o registro global depois
@@ -15,6 +15,24 @@ coloca um pedido na fila (`download_jobs`) e este worker faz o resto sozinho:
 
 Você acompanha o progresso na própria tela **Músicas** (por exemplo,
 "Baixando 12/400" para uma playlist de Super Admin).
+
+> Estado em 23/10/2026: o serviço remoto está desligado por falta de pagamento.
+> O catálogo existente foi processado localmente; novas importações só voltam a
+> ser automáticas depois que este worker for reativado ou substituído.
+
+## Processamento local de emergência
+
+Com Supabase CLI e Wrangler já autenticados, FFmpeg no `PATH` e o ambiente
+`.venv-worker` instalado, execute na raiz do Admin:
+
+```powershell
+node scripts\run-audio-v2-remediation.mjs --workers 3
+```
+
+O comando busca apenas itens pendentes ou com falha, preserva codecs
+compatíveis, valida o objeto publicado e troca a URL da faixa atomicamente. Ele
+pode ser executado novamente sem duplicar faixas. O relatório fica em
+`output/audio-v2-remediation-progress.json`; segredos não são gravados nele.
 
 ---
 
@@ -28,7 +46,7 @@ Variables. São 6 obrigatórios:
    **Project Settings → API → Project API keys → `service_role` (secret) → Reveal/Copy**.
    ⚠️ É secreta. Só vive aqui no worker, nunca no app.
 
-(`SUPABASE_URL` já está preenchido: `https://aifadvyxsefxfcgzgqol.supabase.co`)
+(`SUPABASE_URL` deve apontar para a produção: `https://cpokfffpppeigvdfbdqq.supabase.co`)
 
 ### Cloudflare R2 (5 valores)
 2. `R2_ACCOUNT_ID` — Cloudflare → **R2** → canto direito mostra o *Account ID*.
@@ -100,12 +118,15 @@ Você **não precisa programar nada**. Só cliques:
 
 No `Variables` do Railway dá pra mudar sem tocar em código:
 
+O perfil final não é configurável por ambiente: todo áudio é convertido para
+Ogg Opus VBR 192 kbps, 48 kHz, estéreo, -18 LUFS e no máximo -2 dBTP.
+
 | Variável | Padrão | O que faz |
 |---|---|---|
 | `MAX_TRACKS` | 400 | Máximo técnico lido de uma playlist; a cota efetiva vem do Supabase |
 | `MAX_TRACK_DURATION_SECONDS` | 960 | Duração máxima de cada faixa, em segundos |
-| `MAX_FILE_MB` | 15 | Tamanho máximo de cada mp3 |
-| `AUDIO_BITRATE` | 128 | Qualidade do mp3, em kbps |
+| `MAX_FILE_MB` | 40 | Tamanho máximo do objeto final |
+| `R2_MAX_BUCKET_BYTES` | 9500000000 | Teto do bucket (9,5 GB); valores maiores são limitados pelo código |
 | `POLL_SECONDS` | 10 | De quanto em quanto tempo checa a fila |
 | `MAX_ATTEMPTS` | 3 | Tentativas do job antes de marcar erro |
 | `MAX_CONCURRENT_JOBS` | 1 | Limite global de jobs ativos entre todas as réplicas |
@@ -122,7 +143,7 @@ No `Variables` do Railway dá pra mudar sem tocar em código:
 | `SPOTIFY_RESOLVER_TOKEN` | vazio | Token secreto do resolver interno; obrigatório somente com a URL preenchida |
 | `SPOTIFY_RESOLVER_ALLOW_PRIVATE` | false | Permite endpoint privado apenas quando explicitamente necessário |
 | `POT_PROVIDER_BASE_URL` | vazio | URL privada do provedor automático de PO Token; cookies ficam como fallback |
-| `YT_PLAYER_CLIENTS` | `mweb,default,android_vr,web_safari` | Ordem dos clientes; `default` e `android_vr` nunca recebem o provedor |
+| `YT_PLAYER_CLIENTS` | `mweb,default,android_vr,web_safari,web_embedded` | Ordem dos clientes; `default`, `android_vr` e `web_embedded` nunca recebem o provedor |
 
 ### Segurança do importador
 
@@ -133,7 +154,7 @@ No `Variables` do Railway dá pra mudar sem tocar em código:
 - tokens, cookies e chaves são removidos de logs e erros persistidos;
 - o claim da fila é atômico, usa `SKIP LOCKED` e respeita o limite global;
 - `SUPABASE_SERVICE_ROLE_KEY`, R2 e token do resolver existem somente no Worker.
-- `mweb`/`web_safari` usam PO Token; `default`/`android_vr` são fallbacks
+- `mweb`/`web_safari` usam PO Token; `default`/`android_vr`/`web_embedded` são fallbacks
   independentes, e cookies só entram depois das tentativas públicas compatíveis.
 - a imagem inclui Deno fixado, runtime recomendado pelo `yt-dlp` para resolver os
   desafios JavaScript do YouTube e disponibilizar os formatos de áudio completos.
@@ -165,9 +186,8 @@ ocupação da playlist principal após cada inclusão. Ao chegar à cota retorna
 faixa chega ao downloader; as demais ficam registradas como fora do limite e o
 relatório exibido no Admin informa a quantidade excluída. Isso não falha a
 solicitação inteira.
-- **Qualidade 128 kbps:** todo mp3 sai em 128 kbps (mude em `AUDIO_BITRATE` se quiser).
-- **15 MB/faixa:** por segurança, descarta qualquer arquivo que ainda passe de 15 MB
-  (a 128 kbps isso só aconteceria em faixas com mais de ~15 min).
+- **Qualidade preservada:** arquivos já comprimidos não são recodificados; WAV vira FLAC e codecs incompatíveis usam Opus.
+- **40 MiB/faixa:** objetos acima do limite são rejeitados antes da publicação.
 
 ## Processamento assíncrono e retomada
 

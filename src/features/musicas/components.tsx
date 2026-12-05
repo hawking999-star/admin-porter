@@ -154,6 +154,11 @@ const STATUS_META: Record<string, { label: string; dot: string; cls: string }> =
     dot: "bg-destructive",
     cls: "bg-destructive/10 text-destructive ring-destructive/25",
   },
+  superseded: {
+    label: "Substituída",
+    dot: "bg-muted-foreground",
+    cls: "bg-muted text-muted-foreground ring-border",
+  },
   draft: {
     label: "Aguardando envio",
     dot: "bg-muted-foreground/50",

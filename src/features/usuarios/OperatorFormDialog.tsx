@@ -395,6 +395,14 @@ export function OperatorFormDialog({
               <p className="text-xs text-muted-foreground">
                 12x36 tem horário fixo. No 6x1 você define o horário (varia por condomínio).
               </p>
+              {active && shiftKind === "none" && (
+                <p
+                  role="status"
+                  className="rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900"
+                >
+                  Este operador ficará ativo sem turno. O aplicativo exibirá “Sem turno”.
+                </p>
+              )}
             </div>
 
             <div className="grid grid-cols-2 gap-3">
