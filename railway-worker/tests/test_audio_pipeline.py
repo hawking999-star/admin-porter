@@ -191,6 +191,54 @@ class AudioPipelineRetryTests(unittest.TestCase):
         self.assertAlmostEqual(encode.call_args_list[1].kwargs["attenuation_db"], 0.7, places=3)
         self.assertEqual(profile, final_profile)
 
+    def test_reencodes_when_loudness_drift_exceeds_tolerance(self):
+        with tempfile.TemporaryDirectory() as workdir:
+            source = os.path.join(workdir, "source.wav")
+            with open(source, "wb") as handle:
+                handle.write(b"source")
+            source_measurement = {
+                "input_i": "-7.82",
+                "input_tp": "2.24",
+                "input_lra": "11.80",
+                "input_thresh": "-18.54",
+                "target_offset": "-1.82",
+            }
+            encoded_measurements = [
+                {
+                    "input_i": "-18.54",
+                    "input_tp": "-5.97",
+                    "input_lra": "4.0",
+                    "input_thresh": "-28.0",
+                    "target_offset": "0.0",
+                },
+            ]
+
+            def fake_encode(_source, destination, _measurement, **_kwargs):
+                with open(destination, "wb") as handle:
+                    handle.write(b"encoded")
+
+            profile = {
+                "processing_revision": 3,
+                "standard_compliant": True,
+            }
+            with (
+                patch.object(audio_pipeline, "probe_audio", return_value={"format": {"duration": "10"}}),
+                patch.object(audio_pipeline, "measure_loudness", side_effect=[source_measurement, *encoded_measurements]),
+                patch.object(audio_pipeline, "_encode_opus", side_effect=fake_encode) as encode,
+                patch.object(audio_pipeline, "inspect_audio_profile", return_value=profile),
+            ):
+                _output, returned_profile = prepare_audio(
+                    source,
+                    workdir,
+                    max_bytes=1024,
+                    max_duration_seconds=60,
+                )
+
+        self.assertEqual(returned_profile, profile)
+        self.assertEqual(len(encode.call_args_list), 2)
+        self.assertAlmostEqual(encode.call_args_list[1].kwargs["gain_db"], 0.54, places=3)
+        self.assertEqual(encode.call_args_list[1].kwargs["attenuation_db"], 0.0)
+
 
 if __name__ == "__main__":
     unittest.main()

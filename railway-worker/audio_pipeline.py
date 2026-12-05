@@ -107,7 +107,11 @@ def measure_loudness(path: str, *, timeout: int = 360) -> dict[str, Any]:
     return measurement
 
 
-def _loudnorm_filter(measurement: dict[str, Any], attenuation_db: float = 0.0) -> str:
+def _loudnorm_filter(
+    measurement: dict[str, Any],
+    attenuation_db: float = 0.0,
+    gain_db: float = 0.0,
+) -> str:
     values = {
         field: _finite(measurement, field)
         for field in ("input_i", "input_tp", "input_lra", "input_thresh", "target_offset")
@@ -122,8 +126,9 @@ def _loudnorm_filter(measurement: dict[str, Any], attenuation_db: float = 0.0) -
         f"measured_LRA={values['input_lra']}:measured_thresh={values['input_thresh']}:"
         f"offset={values['target_offset']}:linear=true:print_format=json"
     )
-    if attenuation_db > 0:
-        audio_filter += f",volume=-{attenuation_db:.3f}dB"
+    adjustment_db = gain_db - attenuation_db
+    if abs(adjustment_db) > 0.0005:
+        audio_filter += f",volume={adjustment_db:+.3f}dB"
     return audio_filter
 
 
@@ -133,6 +138,7 @@ def _encode_opus(
     measurement: dict[str, Any],
     *,
     attenuation_db: float = 0.0,
+    gain_db: float = 0.0,
     timeout: int = 360,
 ) -> None:
     _run(
@@ -149,7 +155,7 @@ def _encode_opus(
             "-sn",
             "-dn",
             "-af",
-            _loudnorm_filter(measurement, attenuation_db),
+            _loudnorm_filter(measurement, attenuation_db, gain_db),
             "-ar",
             str(AUDIO_TARGET_SAMPLE_RATE),
             "-ac",
@@ -285,16 +291,32 @@ def prepare_audio(
         raise ValueError("TRACK_AUDIO_INVALID")
 
     encoded_measurement = measure_loudness(destination, timeout=timeout)
+    encoded_loudness = _finite(encoded_measurement, "input_i")
     encoded_peak = _finite(encoded_measurement, "input_tp")
-    if encoded_peak is None:
+    if encoded_loudness is None or encoded_peak is None:
         raise ValueError("TRACK_LOUDNESS_INVALID")
-    if encoded_peak > AUDIO_TARGET_TRUE_PEAK_DBTP:
-        attenuation = encoded_peak - AUDIO_TARGET_TRUE_PEAK_DBTP + AUDIO_OVERSHOOT_MARGIN_DB
+
+    loudness_outside_tolerance = (
+        abs(encoded_loudness - AUDIO_TARGET_LUFS) > AUDIO_LOUDNESS_TOLERANCE
+    )
+    peak_outside_limit = encoded_peak > AUDIO_TARGET_TRUE_PEAK_DBTP
+    if loudness_outside_tolerance or peak_outside_limit:
+        peak_safe_gain_db = (
+            AUDIO_TARGET_TRUE_PEAK_DBTP
+            - encoded_peak
+            - AUDIO_OVERSHOOT_MARGIN_DB
+        )
+        if peak_outside_limit:
+            applied_gain_db = peak_safe_gain_db
+        else:
+            loudness_correction_db = AUDIO_TARGET_LUFS - encoded_loudness
+            applied_gain_db = min(loudness_correction_db, peak_safe_gain_db)
         _encode_opus(
             source,
             destination,
             measurement,
-            attenuation_db=attenuation,
+            attenuation_db=max(0.0, -applied_gain_db),
+            gain_db=max(0.0, applied_gain_db),
             timeout=timeout,
         )
 
