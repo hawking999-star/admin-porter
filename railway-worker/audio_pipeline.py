@@ -33,7 +33,7 @@ AUDIO_LOUDNESS_TOLERANCE = 0.5
 AUDIO_CORRECTION_HEADROOM_DB = 0.2
 # The corrective pass limits samples below the public true-peak ceiling because
 # Opus can reintroduce a small inter-sample overshoot during encoding.
-AUDIO_LIMITER_CEILING_DB = -2.5
+AUDIO_LIMITER_CEILING_DB = -3.0
 
 
 def _run(command: list[str], timeout: int) -> subprocess.CompletedProcess[str]:
