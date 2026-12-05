@@ -202,7 +202,8 @@ class AudioPipelineRetryTests(unittest.TestCase):
 
         self.assertEqual(encode.call_count, 2)
         self.assertEqual(encode.call_args_list[0].kwargs.get("attenuation_db", 0), 0)
-        self.assertAlmostEqual(encode.call_args_list[1].kwargs["attenuation_db"], 0.8, places=3)
+        self.assertTrue(encode.call_args_list[1].kwargs["force_dynamic"])
+        self.assertTrue(encode.call_args_list[1].kwargs["safety_limiter"])
         self.assertEqual(profile, final_profile)
 
     def test_reencodes_when_loudness_drift_exceeds_tolerance(self):
@@ -252,6 +253,48 @@ class AudioPipelineRetryTests(unittest.TestCase):
         self.assertEqual(len(encode.call_args_list), 2)
         self.assertAlmostEqual(encode.call_args_list[1].kwargs["gain_db"], 0.54, places=3)
         self.assertEqual(encode.call_args_list[1].kwargs["attenuation_db"], 0.0)
+
+    def test_uses_dynamic_limiter_when_loudness_boost_has_no_peak_headroom(self):
+        source_measurement = {
+            "input_i": "-18.02",
+            "input_tp": "-2.76",
+            "input_lra": "12.0",
+            "input_thresh": "-28.68",
+            "target_offset": "0.6",
+        }
+        encoded_measurement = {
+            "input_i": "-18.58",
+            "input_tp": "-2.30",
+            "input_lra": "8.0",
+            "input_thresh": "-28.0",
+            "target_offset": "0.0",
+        }
+        final_profile = {"processing_revision": 3, "standard_compliant": True}
+        with tempfile.TemporaryDirectory() as workdir:
+            source = os.path.join(workdir, "source.opus")
+            with open(source, "wb") as handle:
+                handle.write(b"source")
+
+            def fake_encode(_source, destination, _measurement, **_kwargs):
+                with open(destination, "wb") as handle:
+                    handle.write(b"encoded")
+
+            with (
+                patch.object(audio_pipeline, "probe_audio", return_value={"format": {"duration": "10"}}),
+                patch.object(audio_pipeline, "measure_loudness", side_effect=[source_measurement, encoded_measurement]),
+                patch.object(audio_pipeline, "_encode_opus", side_effect=fake_encode) as encode,
+                patch.object(audio_pipeline, "inspect_audio_profile", return_value=final_profile),
+            ):
+                _output, profile = prepare_audio(
+                    source,
+                    workdir,
+                    max_bytes=1024,
+                    max_duration_seconds=60,
+                )
+
+        self.assertEqual(profile, final_profile)
+        self.assertTrue(encode.call_args_list[1].kwargs["force_dynamic"])
+        self.assertTrue(encode.call_args_list[1].kwargs["safety_limiter"])
 
 
 if __name__ == "__main__":

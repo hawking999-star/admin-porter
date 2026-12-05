@@ -30,10 +30,10 @@ AUDIO_TARGET_LRA = 11.0
 AUDIO_TARGET_SAMPLE_RATE = 48_000
 AUDIO_TARGET_CHANNELS = 2
 AUDIO_LOUDNESS_TOLERANCE = 0.5
-# Opus can reintroduce a small true-peak overshoot after attenuation. A 0.2 dB
-# margin keeps the one allowed corrective encode inside the -2 dBTP contract
-# without pushing compliant material outside the -18 +/- 0.5 LUFS window.
-AUDIO_OVERSHOOT_MARGIN_DB = 0.2
+AUDIO_CORRECTION_HEADROOM_DB = 0.2
+# The corrective pass limits samples below the public true-peak ceiling because
+# Opus can reintroduce a small inter-sample overshoot during encoding.
+AUDIO_LIMITER_CEILING_DB = -2.5
 
 
 def _run(command: list[str], timeout: int) -> subprocess.CompletedProcess[str]:
@@ -114,6 +114,8 @@ def _loudnorm_filter(
     measurement: dict[str, Any],
     attenuation_db: float = 0.0,
     gain_db: float = 0.0,
+    force_dynamic: bool = False,
+    safety_limiter: bool = False,
 ) -> str:
     values = {
         field: _finite(measurement, field)
@@ -133,11 +135,18 @@ def _loudnorm_filter(
         f"LRA={AUDIO_TARGET_LRA:g}:"
         f"measured_I={measured_i}:measured_TP={values['input_tp']}:"
         f"measured_LRA={values['input_lra']}:measured_thresh={values['input_thresh']}:"
-        f"offset={values['target_offset']}:linear=true:print_format=json"
+        f"offset={values['target_offset']}:"
+        f"linear={'false' if force_dynamic else 'true'}:print_format=json"
     )
     adjustment_db = gain_db - attenuation_db
     if abs(adjustment_db) > 0.0005:
         audio_filter += f",volume={adjustment_db:+.3f}dB"
+    if safety_limiter:
+        limiter_ceiling = 10 ** (AUDIO_LIMITER_CEILING_DB / 20)
+        audio_filter += (
+            f",alimiter=limit={limiter_ceiling:.6f}:"
+            "attack=5:release=50:level=false"
+        )
     return audio_filter
 
 
@@ -148,6 +157,8 @@ def _encode_opus(
     *,
     attenuation_db: float = 0.0,
     gain_db: float = 0.0,
+    force_dynamic: bool = False,
+    safety_limiter: bool = False,
     timeout: int = 360,
 ) -> None:
     _run(
@@ -164,7 +175,13 @@ def _encode_opus(
             "-sn",
             "-dn",
             "-af",
-            _loudnorm_filter(measurement, attenuation_db, gain_db),
+            _loudnorm_filter(
+                measurement,
+                attenuation_db,
+                gain_db,
+                force_dynamic,
+                safety_limiter,
+            ),
             "-ar",
             str(AUDIO_TARGET_SAMPLE_RATE),
             "-ac",
@@ -310,24 +327,30 @@ def prepare_audio(
     )
     peak_outside_limit = encoded_peak > AUDIO_TARGET_TRUE_PEAK_DBTP
     if loudness_outside_tolerance or peak_outside_limit:
-        peak_safe_gain_db = (
-            AUDIO_TARGET_TRUE_PEAK_DBTP
-            - encoded_peak
-            - AUDIO_OVERSHOOT_MARGIN_DB
+        loudness_correction_db = AUDIO_TARGET_LUFS - encoded_loudness
+        corrected_peak_db = encoded_peak + max(0.0, loudness_correction_db)
+        correction_has_peak_headroom = (
+            corrected_peak_db
+            <= AUDIO_TARGET_TRUE_PEAK_DBTP - AUDIO_CORRECTION_HEADROOM_DB
         )
-        if peak_outside_limit:
-            applied_gain_db = peak_safe_gain_db
+        if not peak_outside_limit and correction_has_peak_headroom:
+            _encode_opus(
+                source,
+                destination,
+                measurement,
+                attenuation_db=max(0.0, -loudness_correction_db),
+                gain_db=max(0.0, loudness_correction_db),
+                timeout=timeout,
+            )
         else:
-            loudness_correction_db = AUDIO_TARGET_LUFS - encoded_loudness
-            applied_gain_db = min(loudness_correction_db, peak_safe_gain_db)
-        _encode_opus(
-            source,
-            destination,
-            measurement,
-            attenuation_db=max(0.0, -applied_gain_db),
-            gain_db=max(0.0, applied_gain_db),
-            timeout=timeout,
-        )
+            _encode_opus(
+                source,
+                destination,
+                measurement,
+                force_dynamic=True,
+                safety_limiter=True,
+                timeout=timeout,
+            )
 
     size = os.path.getsize(destination)
     if size > max_bytes:
