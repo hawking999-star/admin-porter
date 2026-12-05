@@ -147,6 +147,20 @@ class AudioPipelineIntegrationTests(unittest.TestCase):
 
 
 class AudioPipelineRetryTests(unittest.TestCase):
+    def test_clamps_positive_measured_loudness_to_ffmpeg_range(self):
+        measurement = {
+            "input_i": "1.07",
+            "input_tp": "7.95",
+            "input_lra": "1.30",
+            "input_thresh": "-8.93",
+            "target_offset": "0.0",
+        }
+
+        audio_filter = audio_pipeline._loudnorm_filter(measurement)
+
+        self.assertIn("measured_I=0.0", audio_filter)
+        self.assertNotIn("measured_I=1.07", audio_filter)
+
     def test_opus_overshoot_is_attenuated_once_before_final_validation(self):
         first_pass = {
             "input_i": "-12.0",

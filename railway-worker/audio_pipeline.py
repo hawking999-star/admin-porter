@@ -118,11 +118,17 @@ def _loudnorm_filter(
     }
     if any(value is None for value in values.values()):
         raise ValueError("TRACK_LOUDNESS_INVALID")
+    # FFmpeg accepts measured_I only in the inclusive range [-99, 0]. Some
+    # legacy floating-point sources are already amplified above 0 LUFS and can
+    # legitimately report a positive integrated value. Capping the measured
+    # value at 0 keeps the second pass valid; the final measurement and the
+    # single corrective retry still enforce the revision 3 output contract.
+    measured_i = min(values["input_i"], 0.0)
     audio_filter = (
         f"aformat=sample_rates={AUDIO_TARGET_SAMPLE_RATE}:channel_layouts=stereo,"
         f"loudnorm=I={AUDIO_TARGET_LUFS:g}:TP={AUDIO_TARGET_TRUE_PEAK_DBTP:g}:"
         f"LRA={AUDIO_TARGET_LRA:g}:"
-        f"measured_I={values['input_i']}:measured_TP={values['input_tp']}:"
+        f"measured_I={measured_i}:measured_TP={values['input_tp']}:"
         f"measured_LRA={values['input_lra']}:measured_thresh={values['input_thresh']}:"
         f"offset={values['target_offset']}:linear=true:print_format=json"
     )
