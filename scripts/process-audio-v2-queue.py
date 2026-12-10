@@ -263,7 +263,7 @@ def is_permanent_source_failure(message: str) -> bool:
         "not available in your country", "sign in to confirm your age",
         "geo-restricted", "account associated with this video has been terminated",
         "track_duration_limit_exceeded", "track_size_limit_exceeded",
-        "source_unavailable",
+        "source_unavailable", "track_loudness_invalid",
     ))
 
 
