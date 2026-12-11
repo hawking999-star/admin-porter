@@ -6,6 +6,13 @@ const migration = readFileSync(
   new URL("../supabase/migrations/20261211190000_fix_music_storage_audit_scope.sql", import.meta.url),
   "utf8",
 );
+const jobStatusMigration = readFileSync(
+  new URL(
+    "../supabase/migrations/20261211193000_reconcile_legacy_download_job_status.sql",
+    import.meta.url,
+  ),
+  "utf8",
+);
 
 test("storage overview only counts available objects managed by the current R2 library", () => {
   assert.match(migration, /track\.status = 'available'/);
@@ -19,4 +26,12 @@ test("orphan cleanup cannot enqueue legacy external-storage objects", () => {
     "create or replace function public.admin_queue_orphaned_music_deletions",
   )[1] ?? "";
   assert.match(queueFunction, /track\.storage_object_key like 'tracks\/%'/);
+});
+
+test("historical terminal imports cannot remain in the active operational queue", () => {
+  assert.match(jobStatusMigration, /when 'done' then 'completed'/);
+  assert.match(jobStatusMigration, /when 'partial' then 'completed_with_issues'/);
+  assert.match(jobStatusMigration, /when 'error' then 'failed'/);
+  assert.match(jobStatusMigration, /operational_status = 'queued'/);
+  assert.match(jobStatusMigration, /status in \('done', 'partial', 'error'\)/);
 });
