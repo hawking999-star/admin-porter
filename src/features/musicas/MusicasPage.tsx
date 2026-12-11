@@ -2269,7 +2269,10 @@ function MusicStorageSection({
   onCleanup: () => void;
   onRetryFailed: () => void;
 }) {
-  const waitingMeasurement = Boolean(overview && overview.measured_tracks < overview.total_tracks);
+  const failedMeasurements = overview?.failed_measurements ?? 0;
+  const waitingMeasurement = Boolean(
+    overview && overview.measured_tracks + failedMeasurements < overview.total_tracks,
+  );
   const failedJobs = deletionJobs.filter((job) => job.status === "error");
 
   return (
@@ -2312,7 +2315,11 @@ function MusicStorageSection({
               iconClassName="bg-primary/10 text-primary"
               label="Uso medido no R2"
               value={overview ? formatBytes(overview.used_bytes) : ""}
-              hint={waitingMeasurement ? `${overview?.measured_tracks ?? 0} de ${overview?.total_tracks ?? 0} faixas medidas` : "Todos os arquivos medidos"}
+              hint={failedMeasurements
+                ? `${failedMeasurements} arquivo(s) ausente(s) ou inacessível(eis)`
+                : waitingMeasurement
+                  ? `${overview?.measured_tracks ?? 0} de ${overview?.total_tracks ?? 0} faixas medidas`
+                  : "Todos os arquivos atuais medidos"}
               loading={loading}
             />
             <StatCard
@@ -2382,6 +2389,13 @@ function MusicStorageSection({
           {waitingMeasurement && (
             <div className="rounded-lg border border-warning/30 bg-warning/10 p-3 text-sm text-warning-foreground">
               O Worker está medindo os arquivos existentes no R2. O total exibido acima soma apenas os objetos já confirmados.
+            </div>
+          )}
+
+          {failedMeasurements > 0 && (
+            <div className="rounded-lg border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive">
+              {failedMeasurements} faixa(s) disponível(eis) apontam para arquivos ausentes ou inacessíveis no R2.
+              Elas não entram no uso medido e precisam de recuperação de origem antes de serem reproduzidas.
             </div>
           )}
 

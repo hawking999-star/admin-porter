@@ -665,6 +665,7 @@ export type MusicStorageOverview = {
   queued_deletions: number;
   failed_deletions: number;
   measured_tracks: number;
+  failed_measurements: number;
   used_bytes: number;
   last_measured_at: string | null;
 };
@@ -689,6 +690,7 @@ export async function getMusicStorageOverview(): Promise<MusicStorageOverview> {
     queued_deletions: Number(row.queued_deletions ?? 0),
     failed_deletions: Number(row.failed_deletions ?? 0),
     measured_tracks: Number(row.measured_tracks ?? 0),
+    failed_measurements: Number(row.failed_measurements ?? 0),
     used_bytes: Number(row.used_bytes ?? 0),
     last_measured_at: row.last_measured_at ?? null,
   };

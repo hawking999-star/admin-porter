@@ -2345,6 +2345,9 @@ def refresh_storage_sizes(audit_client=None):
                 head = s3.head_object(Bucket=R2_BUCKET, Key=track["storage_object_key"])
                 metadata["size_bytes"] = int(head["ContentLength"])
                 metadata["storage_checked_at"] = now_iso()
+                metadata.pop("storage_audit_error", None)
+                metadata.pop("storage_audit_failed_at", None)
+                metadata.pop("last_known_size_bytes", None)
                 if not isinstance(metadata.get("audio_v2"), dict):
                     with tempfile.TemporaryDirectory(prefix="ptm-audit-") as audit_dir:
                         audit_path = os.path.join(audit_dir, "source")
@@ -2356,6 +2359,23 @@ def refresh_storage_sizes(audit_client=None):
                 audit_client.table("tracks").update({"metadata": metadata}).eq("id", track["id"]).execute()
                 checked += 1
             except Exception as exc:  # noqa: BLE001
+                if "size_bytes" in metadata:
+                    metadata["last_known_size_bytes"] = metadata["size_bytes"]
+                metadata.pop("size_bytes", None)
+                metadata.pop("storage_checked_at", None)
+                error_code = "HEAD_FAILED"
+                if isinstance(exc, ClientError):
+                    response = exc.response or {}
+                    error = response.get("Error") or {}
+                    status_code = (response.get("ResponseMetadata") or {}).get("HTTPStatusCode")
+                    if str(error.get("Code") or "") in {"404", "NoSuchKey", "NotFound"} or status_code == 404:
+                        error_code = "OBJECT_NOT_FOUND"
+                metadata["storage_audit_error"] = error_code
+                metadata["storage_audit_failed_at"] = now_iso()
+                try:
+                    audit_client.table("tracks").update({"metadata": metadata}).eq("id", track["id"]).execute()
+                except Exception as metadata_exc:  # noqa: BLE001
+                    log(f"Não foi possível registrar a falha de auditoria de {track['id']}: {metadata_exc}")
                 failed += 1
                 log(f"Não foi possível medir {track['storage_object_key']}: {exc}")
         if len(rows) < page_size:
