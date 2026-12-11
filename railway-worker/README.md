@@ -126,7 +126,7 @@ Ogg Opus VBR 192 kbps, 48 kHz, estéreo, -18 LUFS e no máximo -2 dBTP.
 | `MAX_TRACKS` | 400 | Máximo técnico lido de uma playlist; a cota efetiva vem do Supabase |
 | `MAX_TRACK_DURATION_SECONDS` | 960 | Duração máxima de cada faixa, em segundos |
 | `MAX_FILE_MB` | 40 | Tamanho máximo do objeto final |
-| `R2_MAX_BUCKET_BYTES` | 9500000000 | Teto do bucket (9,5 GB); valores maiores são limitados pelo código |
+| `R2_MAX_BUCKET_BYTES` | 9500000000 | Teto operacional do bucket em bytes; `0` desativa e valores positivos são respeitados |
 | `POLL_SECONDS` | 10 | De quanto em quanto tempo checa a fila |
 | `MAX_ATTEMPTS` | 3 | Tentativas do job antes de marcar erro |
 | `MAX_CONCURRENT_JOBS` | 1 | Limite global de jobs ativos entre todas as réplicas |

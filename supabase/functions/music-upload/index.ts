@@ -70,7 +70,7 @@ type UploadSession = {
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const MAX_UPLOAD_BYTES = 40 * 1024 * 1024;
-const R2_HARD_CAP_BYTES = 9_500_000_000;
+const R2_DEFAULT_CAP_BYTES = 9_500_000_000;
 
 function requiredEnv(name: string) {
   const value = Deno.env.get(name)?.trim();
@@ -212,10 +212,13 @@ function r2Client() {
 }
 
 function r2MaxBucketBytes() {
-  const raw = Deno.env.get("R2_MAX_BUCKET_BYTES")?.trim() ?? String(R2_HARD_CAP_BYTES);
+  const raw = Deno.env.get("R2_MAX_BUCKET_BYTES")?.trim() ?? String(R2_DEFAULT_CAP_BYTES);
   const value = Number(raw);
   if (!Number.isSafeInteger(value) || value < 0) throw new Error("R2_MAX_BUCKET_BYTES_INVALID");
-  return Math.min(value > 0 ? value : R2_HARD_CAP_BYTES, R2_HARD_CAP_BYTES);
+  // Zero desativa o teto operacional. Valores positivos são deliberadamente
+  // configuráveis porque a capacidade/contratação do bucket pode mudar sem
+  // exigir uma nova versão da Edge Function.
+  return value;
 }
 
 async function r2BucketSizeBytes(client = r2Client()) {

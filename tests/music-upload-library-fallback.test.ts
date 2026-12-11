@@ -43,6 +43,18 @@ test("every new R2 upload path checks the configured bucket ceiling", () => {
   assert.match(remediation, /await assertR2Capacity\(sizeBytes\)/);
 });
 
+test("the R2 ceiling can be raised or disabled explicitly", () => {
+  const capacityConfig = source.slice(
+    source.indexOf("function r2MaxBucketBytes"),
+    source.indexOf("async function r2BucketSizeBytes"),
+  );
+
+  assert.match(capacityConfig, /R2_DEFAULT_CAP_BYTES/);
+  assert.match(capacityConfig, /return value/);
+  assert.doesNotMatch(capacityConfig, /Math\.min/);
+  assert.doesNotMatch(capacityConfig, /value > 0/);
+});
+
 test("remediation revision 3 accepts only canonical Ogg Opus objects", () => {
   assert.match(source, /const REMEDIATION_FORMATS[^]*opus: "audio\/ogg"/);
   assert.doesNotMatch(source, /REMEDIATION_FORMATS[^}]*mp3:/);

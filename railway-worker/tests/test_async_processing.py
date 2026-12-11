@@ -1533,7 +1533,7 @@ class AsyncTrackProcessingTests(unittest.TestCase):
         with patch.object(worker, "YOUTUBE_COOKIEFILE", "cookies.txt"):
             strategies = worker.youtube_download_strategies()
 
-        public = strategies[:5]
+        public = [strategy for strategy in strategies if not strategy.use_cookie]
         self.assertEqual(
             [strategy.client for strategy in public],
             ["mweb", "default", "android_vr", "web_safari", "web_embedded"],
@@ -1543,7 +1543,8 @@ class AsyncTrackProcessingTests(unittest.TestCase):
             [True, False, False, True, False],
         )
         self.assertTrue(all(not strategy.use_cookie for strategy in public))
-        self.assertTrue(any(strategy.use_cookie for strategy in strategies[5:]))
+        self.assertTrue(strategies[1].use_cookie)
+        self.assertEqual(strategies[1].client, "mweb")
         self.assertTrue(
             any(
                 strategy.client == "web_embedded" and strategy.use_cookie

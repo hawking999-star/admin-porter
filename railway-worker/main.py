@@ -74,9 +74,10 @@ R2_ACCOUNT_ID = env("R2_ACCOUNT_ID", required=True)
 R2_ACCESS_KEY_ID = env("R2_ACCESS_KEY_ID", required=True)
 R2_SECRET_ACCESS_KEY = env("R2_SECRET_ACCESS_KEY", required=True)
 R2_BUCKET = env("R2_BUCKET", required=True)
-R2_HARD_CAP_BYTES = 9_500_000_000  # 9.5 GB; never raise this implicitly.
-_configured_r2_cap = int(env("R2_MAX_BUCKET_BYTES", str(R2_HARD_CAP_BYTES)))
-R2_MAX_BUCKET_BYTES = min(_configured_r2_cap if _configured_r2_cap > 0 else R2_HARD_CAP_BYTES, R2_HARD_CAP_BYTES)
+R2_DEFAULT_CAP_BYTES = 9_500_000_000
+R2_MAX_BUCKET_BYTES = int(env("R2_MAX_BUCKET_BYTES", str(R2_DEFAULT_CAP_BYTES)))
+if R2_MAX_BUCKET_BYTES < 0:
+    raise ValueError("R2_MAX_BUCKET_BYTES_INVALID")
 # Opcional: URL pública/base do bucket (ex.: https://pub-xxxx.r2.dev). Se setado,
 # guardamos a URL completa em tracks.metadata.public_url.
 R2_PUBLIC_BASE_URL = env("R2_PUBLIC_BASE_URL", "").rstrip("/")
@@ -1728,8 +1729,14 @@ _COOKIE_INCOMPATIBLE_CLIENTS = {
 
 
 def youtube_download_strategies() -> list[YoutubeDownloadStrategy]:
-    """Monta fallbacks públicos primeiro e cookies apenas no fim."""
-    strategies = [
+    """Monta fallbacks sem deixar a sessão expirar no fim da janela.
+
+    O caminho automático com PO Token continua sendo o primeiro. Quando há uma
+    sessão autorizada, porém, ela vem logo depois: IPs de datacenter costumam
+    rejeitar todos os clients públicos, e percorrer a lista inteira fazia o
+    deadline vencer antes de o worker chegar aos cookies.
+    """
+    public_strategies = [
         YoutubeDownloadStrategy(
             client=client,
             use_pot_provider=bool(
@@ -1738,19 +1745,23 @@ def youtube_download_strategies() -> list[YoutubeDownloadStrategy]:
         )
         for client in YT_PLAYER_CLIENTS
     ]
-    if YOUTUBE_COOKIEFILE:
-        strategies.extend(
-            YoutubeDownloadStrategy(
-                client=client,
-                use_pot_provider=bool(
-                    POT_PROVIDER_BASE_URL and client in _POT_COMPATIBLE_CLIENTS
-                ),
-                use_cookie=True,
-            )
-            for client in YT_PLAYER_CLIENTS
-            if client not in _COOKIE_INCOMPATIBLE_CLIENTS
+    if not YOUTUBE_COOKIEFILE:
+        return public_strategies
+
+    cookie_strategies = [
+        YoutubeDownloadStrategy(
+            client=client,
+            use_pot_provider=bool(
+                POT_PROVIDER_BASE_URL and client in _POT_COMPATIBLE_CLIENTS
+            ),
+            use_cookie=True,
         )
-    return strategies
+        for client in YT_PLAYER_CLIENTS
+        if client not in _COOKIE_INCOMPATIBLE_CLIENTS
+    ]
+    primary_public = public_strategies[:1]
+    remaining_public = public_strategies[1:]
+    return primary_public + cookie_strategies + remaining_public
 
 
 def download_one(entry: dict, workdir: str, *, deadline: float | None = None) -> str:
