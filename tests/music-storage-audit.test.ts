@@ -13,6 +13,13 @@ const jobStatusMigration = readFileSync(
   ),
   "utf8",
 );
+const itemStatusMigration = readFileSync(
+  new URL(
+    "../supabase/migrations/20261211200000_reconcile_terminal_import_items.sql",
+    import.meta.url,
+  ),
+  "utf8",
+);
 
 test("storage overview only counts available objects managed by the current R2 library", () => {
   assert.match(migration, /track\.status = 'available'/);
@@ -34,4 +41,17 @@ test("historical terminal imports cannot remain in the active operational queue"
   assert.match(jobStatusMigration, /when 'error' then 'failed'/);
   assert.match(jobStatusMigration, /operational_status = 'queued'/);
   assert.match(jobStatusMigration, /status in \('done', 'partial', 'error'\)/);
+});
+
+test("terminal import items are reconciled without dismissing review work", () => {
+  assert.match(itemStatusMigration, /item\.track_id is not null/);
+  assert.match(itemStatusMigration, /item_status = 'completed'/);
+  assert.match(itemStatusMigration, /item\.track_id is null/);
+  assert.match(itemStatusMigration, /item_status = 'skipped'/);
+  assert.match(
+    itemStatusMigration,
+    /'completed', 'completed_with_issues', 'failed', 'cancelled'/,
+  );
+  assert.doesNotMatch(itemStatusMigration, /review_recommended/);
+  assert.doesNotMatch(itemStatusMigration, /waiting_review/);
 });
