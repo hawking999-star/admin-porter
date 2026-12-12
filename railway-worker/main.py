@@ -180,6 +180,7 @@ PERMANENT_SKIP_CODES = {
     "TRACK_SIZE_LIMIT_EXCEEDED",
     "TRACK_DURATION_LIMIT_EXCEEDED",
     "TRACK_DURATION_UNKNOWN",
+    "TRACK_AUDIO_INVALID",
     "SPOTIFY_MATCH_NOT_FOUND",
     "PLAYLIST_LIMIT_EXCEEDED",
 }
@@ -513,6 +514,20 @@ def classify_error(exc_or_message, context: str | None = None) -> tuple[str, str
         )
     if "TRACK_DURATION_UNKNOWN" in raw:
         return "TRACK_DURATION_UNKNOWN", "Faixa ignorada: não foi possível confirmar a duração da faixa."
+    if any(
+        marker in raw
+        for marker in (
+            "TRACK_LOUDNESS_INVALID",
+            "TRACK_LOUDNESS_MEASUREMENT_MISSING",
+            "TRACK_AUDIO_STREAM_MISSING",
+            "TRACK_AUDIO_INVALID",
+            "TRACK_AUDIO_STANDARD_MISMATCH",
+        )
+    ):
+        return (
+            "TRACK_AUDIO_INVALID",
+            "Faixa ignorada: o arquivo não contém áudio audível válido para importação.",
+        )
     if "TRACK_NOT_AVAILABLE" in raw:
         return (
             "TRACK_NOT_AVAILABLE",
@@ -1247,6 +1262,7 @@ def request_item_status_from_code(code: str | None) -> str:
         "PLAYLIST_LIMIT_EXCEEDED": "playlist_limit_exceeded",
         "TRACK_DURATION_LIMIT_EXCEEDED": "duration_exceeded",
         "TRACK_DURATION_UNKNOWN": "skipped",
+        "TRACK_AUDIO_INVALID": "skipped",
         "YOUTUBE_VIDEO_UNAVAILABLE": "skipped",
         "YOUTUBE_GEO_BLOCKED": "skipped",
         "YOUTUBE_FORMAT_UNAVAILABLE": "skipped",
@@ -1764,8 +1780,19 @@ def youtube_download_strategies() -> list[YoutubeDownloadStrategy]:
     return primary_public + cookie_strategies + remaining_public
 
 
-def download_one(entry: dict, workdir: str, *, deadline: float | None = None) -> str:
-    """Baixa uma faixa com fallbacks independentes de client, PO Token e cookie."""
+def download_one(
+    entry: dict,
+    workdir: str,
+    *,
+    deadline: float | None = None,
+    process_audio: bool = True,
+) -> str:
+    """Baixa uma faixa com fallbacks independentes de client, PO Token e cookie.
+
+    O canário de disponibilidade usa ``process_audio=False``: ele precisa provar
+    que o provedor entrega bytes, sem confundir uma mídia de teste silenciosa
+    com indisponibilidade global do YouTube.
+    """
     vid = entry["id"]
     out_tmpl = os.path.join(workdir, f"{vid}.%(ext)s")
     safe_video = require_youtube_video_url(
@@ -1814,7 +1841,9 @@ def download_one(entry: dict, workdir: str, *, deadline: float | None = None) ->
                 log(f"  ! {vid} {strategy.label}: {missing_audio}")
                 continue
             downloaded = max(candidates, key=os.path.getsize)
-            final_audio, _ = prepare_audio_v2(downloaded, workdir)
+            final_audio = downloaded
+            if process_audio:
+                final_audio, _ = prepare_audio_v2(downloaded, workdir)
             size = os.path.getsize(final_audio)
             if size > MAX_FILE_BYTES:
                 log(f"  ! {vid} passou de {MAX_FILE_MB} MB ({size/1048576:.1f} MB) — descartado")
@@ -3816,7 +3845,12 @@ def maybe_probe_youtube_provider() -> bool:
         if not entry.get("id"):
             raise RuntimeError("YOUTUBE_CANARY_INVALID")
         with tempfile.TemporaryDirectory(prefix="ptm-canary-") as workdir:
-            probe_file = download_one(entry, workdir, deadline=deadline)
+            probe_file = download_one(
+                entry,
+                workdir,
+                deadline=deadline,
+                process_audio=False,
+            )
             if not os.path.exists(probe_file):
                 raise RuntimeError("YOUTUBE_CANARY_DOWNLOAD_MISSING")
         supabase.rpc(

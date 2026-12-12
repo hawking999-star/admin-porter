@@ -1444,6 +1444,7 @@ class AsyncTrackProcessingTests(unittest.TestCase):
             self.assertTrue(self.worker.maybe_probe_youtube_provider())
 
         download_one.assert_called_once()
+        self.assertFalse(download_one.call_args.kwargs["process_audio"])
         acquire.assert_called_once()
         self.assertEqual(acquire.call_args.args[:2], ("youtube", "playlist-canary"))
         release.assert_called_once_with("lease-canary")
@@ -1617,6 +1618,38 @@ class AsyncTrackProcessingTests(unittest.TestCase):
             "\n".join(str(call) for call in worker_log.call_args_list),
         )
 
+    def test_provider_canary_download_skips_audio_normalization(self):
+        video_id = "abcdefghijk"
+        strategy = self.worker.YoutubeDownloadStrategy("default", use_cookie=True)
+
+        with tempfile.TemporaryDirectory() as workdir:
+            def fake_run(_command, **_kwargs):
+                with open(os.path.join(workdir, f"{video_id}.webm"), "wb") as output:
+                    output.write(b"downloaded-silent-canary")
+
+            with (
+                patch.object(
+                    self.worker,
+                    "youtube_download_strategies",
+                    return_value=[strategy],
+                ),
+                patch.object(
+                    self.worker,
+                    "run_ytdlp_command",
+                    side_effect=fake_run,
+                ),
+                patch.object(self.worker, "prepare_audio_v2") as prepare_audio,
+            ):
+                result = self.worker.download_one(
+                    {"id": video_id},
+                    workdir,
+                    deadline=self.worker.time.monotonic() + 30,
+                    process_audio=False,
+                )
+
+            self.assertTrue(os.path.isfile(result))
+            prepare_audio.assert_not_called()
+
     def test_download_reaches_android_vr_without_provider_or_cookie(self):
         video_id = "abcdefghijk"
         commands: list[list[str]] = []
@@ -1755,6 +1788,19 @@ class AsyncTrackProcessingTests(unittest.TestCase):
             )
         self.assertEqual(code, "YOUTUBE_VIDEO_UNAVAILABLE")
         self.assertIn("Faixa indisponível", message)
+        self.assertEqual(
+            self.worker.request_item_status_from_code(code),
+            "skipped",
+        )
+
+    def test_silent_audio_is_track_scoped_and_not_retried_as_service_failure(self):
+        code, message = self.worker.classify_error(
+            ValueError("TRACK_LOUDNESS_INVALID")
+        )
+
+        self.assertEqual(code, "TRACK_AUDIO_INVALID")
+        self.assertIn("áudio audível", message)
+        self.assertIn(code, self.worker.PERMANENT_SKIP_CODES)
         self.assertEqual(
             self.worker.request_item_status_from_code(code),
             "skipped",
