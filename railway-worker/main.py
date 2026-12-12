@@ -116,6 +116,7 @@ WORKER_INSTANCE_ID = env(
 )[:200]
 DOWNLOAD_ATTEMPT_TIMEOUT_SECONDS = min(max(int(env("DOWNLOAD_ATTEMPT_TIMEOUT_SECONDS", "120")), 10), 600)
 YTDLP_NETWORK_TIMEOUT_SECONDS = min(max(int(env("YTDLP_NETWORK_TIMEOUT_SECONDS", "30")), 5), 120)
+YTDLP_IMPERSONATE_TARGET = env("YTDLP_IMPERSONATE_TARGET", "chrome").strip()
 SPOTIFY_METADATA_TIMEOUT_SECONDS = min(
     max(
         int(
@@ -1817,6 +1818,8 @@ def download_one(
                 "--socket-timeout", str(YTDLP_NETWORK_TIMEOUT_SECONDS),
                 "--retries", "2", "--fragment-retries", "2",
             ]
+            if YTDLP_IMPERSONATE_TARGET:
+                command.extend(["--impersonate", YTDLP_IMPERSONATE_TARGET])
             if strategy.client.lower() != "default":
                 command.extend(
                     ["--extractor-args", f"youtube:player_client={strategy.client}"]

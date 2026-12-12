@@ -1607,6 +1607,11 @@ class AsyncTrackProcessingTests(unittest.TestCase):
 
         self.assertTrue(result.endswith(f"{video_id}.mp3"))
         self.assertIn("youtube:player_client=mweb", commands[0])
+        self.assertIn("--impersonate", commands[0])
+        self.assertEqual(
+            commands[0][commands[0].index("--impersonate") + 1],
+            self.worker.YTDLP_IMPERSONATE_TARGET,
+        )
         self.assertTrue(
             any("youtubepot-bgutilhttp:base_url=" in arg for arg in commands[0])
         )

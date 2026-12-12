@@ -143,6 +143,7 @@ Ogg Opus VBR 192 kbps, 48 kHz, estéreo, -18 LUFS e no máximo -2 dBTP.
 | `SPOTIFY_RESOLVER_TOKEN` | vazio | Token secreto do resolver interno; obrigatório somente com a URL preenchida |
 | `SPOTIFY_RESOLVER_ALLOW_PRIVATE` | false | Permite endpoint privado apenas quando explicitamente necessário |
 | `POT_PROVIDER_BASE_URL` | vazio | URL privada do provedor automático de PO Token; cookies ficam como fallback |
+| `YTDLP_IMPERSONATE_TARGET` | `chrome` | Perfil de navegador do `curl_cffi` usado nos downloads do YouTube; vazio desativa |
 | `YT_PLAYER_CLIENTS` | `mweb,default,android_vr,web_safari,web_embedded` | Ordem dos clientes; `default`, `android_vr` e `web_embedded` nunca recebem o provedor |
 
 ### Segurança do importador
