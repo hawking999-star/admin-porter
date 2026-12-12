@@ -3841,9 +3841,11 @@ def maybe_probe_youtube_provider() -> bool:
                 deadline=deadline,
                 lease_seconds=min(DOWNLOAD_ATTEMPT_TIMEOUT_SECONDS + 60, 900),
             )
-        entry = _extract_single_video(YOUTUBE_CANARY_URL, deadline=deadline)
-        if not entry.get("id"):
-            raise RuntimeError("YOUTUBE_CANARY_INVALID")
+        safe_canary = require_youtube_video_url(YOUTUBE_CANARY_URL)
+        entry = {
+            "id": safe_canary.resource_id,
+            "youtube_url": safe_canary.normalized_url,
+        }
         with tempfile.TemporaryDirectory(prefix="ptm-canary-") as workdir:
             probe_file = download_one(
                 entry,

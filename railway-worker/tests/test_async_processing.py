@@ -1435,7 +1435,7 @@ class AsyncTrackProcessingTests(unittest.TestCase):
         with (
             patch.object(self.worker, "YOUTUBE_CANARY_URL", "https://www.youtube.com/watch?v=abcdefghijk"),
             patch.object(self.worker.supabase, "rpc", side_effect=rpc) as rpc_mock,
-            patch.object(self.worker, "_extract_single_video", return_value={"id": "abcdefghijk"}),
+            patch.object(self.worker, "_extract_single_video") as extract_video,
             patch.object(self.worker, "download_one", side_effect=download_canary) as download_one,
             patch.object(self.worker, "acquire_music_operation_slot", return_value="lease-canary") as acquire,
             patch.object(self.worker, "release_music_operation_slot") as release,
@@ -1445,6 +1445,7 @@ class AsyncTrackProcessingTests(unittest.TestCase):
 
         download_one.assert_called_once()
         self.assertFalse(download_one.call_args.kwargs["process_audio"])
+        extract_video.assert_not_called()
         acquire.assert_called_once()
         self.assertEqual(acquire.call_args.args[:2], ("youtube", "playlist-canary"))
         release.assert_called_once_with("lease-canary")
