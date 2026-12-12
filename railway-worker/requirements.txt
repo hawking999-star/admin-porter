@@ -1,5 +1,5 @@
 yt-dlp[default]==2026.11.23
-SpotipyFree==1.9.14
+SpotipyFree==1.9.15
 # Dependência importada pelo spotapi, mas não declarada no wheel do SpotipyFree.
 redis==8.1.0
 boto3==1.43.100
