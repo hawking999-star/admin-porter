@@ -730,7 +730,7 @@ def defer_youtube_job(job: dict, code: str, friendly: str, exc: Exception) -> di
 
 def acquire_music_operation_slot(
     operation_kind: str,
-    playlist_id: str,
+    playlist_id: str | None,
     *,
     deadline: float,
     lease_seconds: int = 180,
@@ -2690,13 +2690,16 @@ def existing_track_for_spotify_id(spotify_id: str | None) -> dict | None:
         return None
     result = (
         supabase.table("tracks")
-        .select("id,storage_object_key,metadata")
+        .select("id,storage_object_key,mime_type,metadata")
         .eq("metadata->>spotify_id", spotify_id)
         .eq("status", "available")
-        .limit(1)
+        .limit(10)
         .execute()
     )
-    return result.data[0] if result.data else None
+    return next(
+        (track for track in (result.data or []) if is_revision3_track(track)),
+        None,
+    )
 
 
 def existing_available_track_by_storage_key(storage_object_key: str) -> dict | None:
@@ -3704,6 +3707,62 @@ def uploaded_audio_duration_seconds(path: str) -> float:
     return duration
 
 
+def music_upload_source_identity(task: dict) -> dict:
+    """Extrai apenas identidades externas validadas do item que originou o upload."""
+    identity: dict = {}
+    source_track_id = sanitize_text(task.get("source_track_id"), 64)
+    source_url = sanitize_text(task.get("source_url"), 500)
+
+    if source_url:
+        try:
+            parsed = parse_supported_music_url(source_url)
+            if parsed.source == "spotify" and parsed.resource_type == "track":
+                identity["spotify_url"] = parsed.normalized_url
+                source_track_id = parsed.resource_id
+        except ValueError:
+            pass
+
+    if source_track_id and re.fullmatch(r"[A-Za-z0-9]{22}", source_track_id):
+        identity["requested_source"] = "spotify"
+        identity["spotify_id"] = source_track_id
+        identity.setdefault(
+            "spotify_url",
+            f"https://open.spotify.com/track/{source_track_id}",
+        )
+
+    album = sanitize_text(task.get("album"), 300)
+    if album:
+        identity["spotify_album"] = album
+
+    raw_isrc = sanitize_text(task.get("isrc"), 64)
+    normalized_isrc = re.sub(r"[^A-Za-z0-9]", "", raw_isrc or "").upper()
+    if re.fullmatch(r"[A-Z0-9]{12}", normalized_isrc):
+        identity["isrc"] = normalized_isrc
+
+    return identity
+
+
+def merge_music_upload_source_identity(metadata: dict | None, identity: dict) -> dict:
+    """Completa identidade ausente sem misturar duas faixas externas conflitantes."""
+    merged = dict(metadata or {})
+    if not identity:
+        return merged
+
+    existing_spotify_id = sanitize_text(merged.get("spotify_id"), 64)
+    incoming_spotify_id = sanitize_text(identity.get("spotify_id"), 64)
+    if (
+        existing_spotify_id
+        and incoming_spotify_id
+        and existing_spotify_id != incoming_spotify_id
+    ):
+        return merged
+
+    for key, value in identity.items():
+        if merged.get(key) in (None, "", []):
+            merged[key] = value
+    return merged
+
+
 def process_music_upload_task(task: dict) -> None:
     task_id = task["task_id"]
     playlist_id = task["playlist_id"]
@@ -3725,6 +3784,7 @@ def process_music_upload_task(task: dict) -> None:
             output_path, profile = prepare_audio_v2(source_path, workdir)
             duration_seconds = profile["duration_seconds"]
             digest = sha256_of(output_path)
+            source_identity = music_upload_source_identity(task)
 
             found = (
                 supabase.table("tracks")
@@ -3740,6 +3800,18 @@ def process_music_upload_task(task: dict) -> None:
             )
             if standardized_match:
                 track_id = standardized_match["id"]
+                previous_metadata = standardized_match.get("metadata") or {}
+                merged_metadata = merge_music_upload_source_identity(
+                    previous_metadata,
+                    source_identity,
+                )
+                if merged_metadata != previous_metadata:
+                    (
+                        supabase.table("tracks")
+                        .update({"metadata": sanitize_json(merged_metadata)})
+                        .eq("id", track_id)
+                        .execute()
+                    )
             else:
                 track_id = str(uuid.uuid4())
                 final_key = audio_storage_key(track_id, digest, profile)
@@ -3766,6 +3838,7 @@ def process_music_upload_task(task: dict) -> None:
                         "audio_v2": {**profile, "sha256": digest},
                         "processing_version": AUDIO_PROCESSING_VERSION,
                     }
+                    metadata.update(source_identity)
                     if R2_PUBLIC_BASE_URL:
                         metadata["public_url"] = f"{R2_PUBLIC_BASE_URL}/{final_key}"
                     inserted = (
@@ -3837,13 +3910,12 @@ def maybe_probe_youtube_provider() -> bool:
     try:
         deadline = time.monotonic() + DOWNLOAD_ATTEMPT_TIMEOUT_SECONDS
         probe_playlist_id = data.get("probe_playlist_id")
-        if probe_playlist_id:
-            operation_lease_id = acquire_music_operation_slot(
-                "youtube",
-                probe_playlist_id,
-                deadline=deadline,
-                lease_seconds=min(DOWNLOAD_ATTEMPT_TIMEOUT_SECONDS + 60, 900),
-            )
+        operation_lease_id = acquire_music_operation_slot(
+            "youtube",
+            probe_playlist_id,
+            deadline=deadline,
+            lease_seconds=min(DOWNLOAD_ATTEMPT_TIMEOUT_SECONDS + 60, 900),
+        )
         safe_canary = require_youtube_video_url(YOUTUBE_CANARY_URL)
         entry = {
             "id": safe_canary.resource_id,
@@ -3863,7 +3935,10 @@ def maybe_probe_youtube_provider() -> bool:
             {"p_success": True, "p_error_code": None, "p_error_message": None},
         ).execute()
         close_youtube_circuit()
-        log("Canário autorizado validou o YouTube; jobs aguardando voltaram à fila.")
+        if data.get("preventive"):
+            log("Canário preventivo validou o YouTube antes da próxima importação.")
+        else:
+            log("Canário autorizado validou o YouTube; jobs aguardando voltaram à fila.")
         return True
     except Exception as exc:  # noqa: BLE001
         code, friendly = classify_error(exc)

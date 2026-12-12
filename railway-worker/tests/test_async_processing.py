@@ -63,6 +63,33 @@ class AsyncTrackProcessingTests(unittest.TestCase):
         self.assertFalse(self.worker.is_revision3_track(legacy))
         self.assertTrue(self.worker.is_revision3_track(standard))
 
+    def test_spotify_identity_reuse_rejects_legacy_audio(self):
+        query = MagicMock()
+        query.select.return_value = query
+        query.eq.return_value = query
+        query.limit.return_value = query
+        query.execute.return_value = Mock(data=[{
+            "id": "track-legacy",
+            "storage_object_key": "tracks/legacy.mp3",
+            "mime_type": "audio/mpeg",
+            "metadata": {
+                "spotify_id": "0000000000000000000001",
+                "audio_v2": {
+                    "processing_revision": 2,
+                    "standard_compliant": True,
+                },
+            },
+        }])
+
+        with patch.object(self.worker.supabase, "table", return_value=query):
+            found = self.worker.existing_track_for_spotify_id(
+                "0000000000000000000001"
+            )
+
+        self.assertIsNone(found)
+        self.assertIn("mime_type", query.select.call_args.args[0])
+        query.limit.assert_called_once_with(10)
+
     def test_single_track_reuses_existing_audio_without_unbound_video_id(self):
         tracks_query = MagicMock()
         tracks_query.select.return_value = tracks_query
@@ -1366,6 +1393,177 @@ class AsyncTrackProcessingTests(unittest.TestCase):
         )
         release.assert_called_once_with("lease-upload")
 
+    def test_upload_source_identity_is_validated_and_normalized(self):
+        identity = self.worker.music_upload_source_identity({
+            "source_track_id": "0000000000000000000001",
+            "source_url": "https://open.spotify.com/track/0000000000000000000001",
+            "album": "Álbum autorizado",
+            "isrc": "BR-ABC-12-34567",
+        })
+
+        self.assertEqual(identity["requested_source"], "spotify")
+        self.assertEqual(identity["spotify_id"], "0000000000000000000001")
+        self.assertEqual(
+            identity["spotify_url"],
+            "https://open.spotify.com/track/0000000000000000000001",
+        )
+        self.assertEqual(identity["spotify_album"], "Álbum autorizado")
+        self.assertEqual(identity["isrc"], "BRABC1234567")
+
+        invalid = self.worker.music_upload_source_identity({
+            "source_track_id": "not-a-spotify-id",
+            "source_url": "https://example.com/not-spotify",
+            "isrc": "invalid",
+        })
+        self.assertNotIn("spotify_id", invalid)
+        self.assertNotIn("spotify_url", invalid)
+        self.assertNotIn("isrc", invalid)
+
+    def test_upload_source_identity_merge_preserves_conflicting_external_identity(self):
+        existing = {
+            "source": "youtube",
+            "spotify_id": "0000000000000000000001",
+            "spotify_url": "https://open.spotify.com/track/0000000000000000000001",
+        }
+        incoming = {
+            "requested_source": "spotify",
+            "spotify_id": "0000000000000000000002",
+            "spotify_url": "https://open.spotify.com/track/0000000000000000000002",
+            "spotify_album": "Outro álbum",
+            "isrc": "BRABC1234567",
+        }
+
+        merged = self.worker.merge_music_upload_source_identity(existing, incoming)
+
+        self.assertEqual(merged, existing)
+
+    def test_upload_hash_reuse_enriches_missing_source_identity(self):
+        task = {
+            "task_id": "task-upload",
+            "session_id": "session-upload",
+            "playlist_id": "playlist-upload",
+            "staging_object_key": "music-uploads/staging/source.m4a",
+            "declared_size_bytes": 12,
+            "source_track_id": "0000000000000000000001",
+            "source_url": "https://open.spotify.com/track/0000000000000000000001",
+            "album": "Álbum autorizado",
+            "isrc": "BR-ABC-12-34567",
+        }
+        existing_metadata = {
+            "source": "admin_upload",
+            "audio_v2": {"processing_revision": 3, "standard_compliant": True},
+        }
+        tracks = MagicMock()
+        tracks.select.return_value = tracks
+        tracks.update.return_value = tracks
+        tracks.eq.return_value = tracks
+        tracks.limit.return_value = tracks
+        tracks.execute.side_effect = [
+            Mock(data=[{
+                "id": "track-existing",
+                "storage_object_key": "tracks/audio-v2/existing/hash.opus",
+                "mime_type": "audio/ogg",
+                "metadata": existing_metadata,
+            }]),
+            Mock(data=[{"id": "track-existing"}]),
+        ]
+
+        def download_file(_bucket, _key, path):
+            with open(path, "wb") as source:
+                source.write(b"\x00\x00\x00\x18ftypM4A ")
+
+        profile = {
+            "duration_seconds": 180,
+            "extension": "opus",
+            "mime_type": "audio/ogg",
+            "processing_revision": 3,
+            "standard_compliant": True,
+        }
+
+        with (
+            patch.object(self.worker, "acquire_music_operation_slot", return_value="lease-upload"),
+            patch.object(self.worker, "release_music_operation_slot"),
+            patch.object(self.worker.s3, "download_file", side_effect=download_file),
+            patch.object(self.worker.s3, "delete_object"),
+            patch.object(self.worker, "prepare_audio_v2", side_effect=lambda source, _workdir: (source, profile)),
+            patch.object(self.worker, "sha256_of", return_value="a" * 64),
+            patch.object(self.worker.supabase, "table", return_value=tracks),
+            patch.object(self.worker, "attach_music_upload_track"),
+            patch.object(self.worker, "finish_music_upload_task", return_value={"terminal": True}),
+        ):
+            self.worker.process_music_upload_task(task)
+
+        updated = tracks.update.call_args.args[0]["metadata"]
+        self.assertEqual(updated["spotify_id"], task["source_track_id"])
+        self.assertEqual(updated["spotify_url"], task["source_url"])
+        self.assertEqual(updated["spotify_album"], task["album"])
+        self.assertEqual(updated["isrc"], "BRABC1234567")
+        self.assertEqual(updated["audio_v2"], existing_metadata["audio_v2"])
+
+    def test_upload_persists_request_source_identity_in_new_track(self):
+        task = {
+            "task_id": "task-upload",
+            "session_id": "session-upload",
+            "playlist_id": "playlist-upload",
+            "staging_object_key": "music-uploads/staging/source.m4a",
+            "declared_size_bytes": 12,
+            "title": "Faixa autorizada",
+            "artists": ["Artista"],
+            "source_track_id": "0000000000000000000001",
+            "source_url": "https://open.spotify.com/track/0000000000000000000001",
+            "album": "Álbum autorizado",
+            "isrc": "BR-ABC-12-34567",
+        }
+        tracks = MagicMock()
+        tracks.select.return_value = tracks
+        tracks.eq.return_value = tracks
+        tracks.limit.return_value = tracks
+        tracks.upsert.return_value = tracks
+        tracks.execute.side_effect = [
+            Mock(data=[]),
+            Mock(data=[]),
+            Mock(data=[{"id": "track-new"}]),
+        ]
+
+        def download_file(_bucket, _key, path):
+            with open(path, "wb") as source:
+                source.write(b"\x00\x00\x00\x18ftypM4A ")
+
+        profile = {
+            "duration_seconds": 180,
+            "extension": "opus",
+            "mime_type": "audio/ogg",
+            "processing_revision": 3,
+            "standard_compliant": True,
+        }
+
+        with (
+            patch.object(self.worker, "acquire_music_operation_slot", return_value="lease-upload"),
+            patch.object(self.worker, "release_music_operation_slot"),
+            patch.object(self.worker.s3, "download_file", side_effect=download_file),
+            patch.object(self.worker.s3, "delete_object"),
+            patch.object(self.worker, "prepare_audio_v2", side_effect=lambda source, _workdir: (source, profile)),
+            patch.object(self.worker, "sha256_of", return_value="a" * 64),
+            patch.object(self.worker, "upload_to_r2"),
+            patch.object(self.worker.supabase, "table", return_value=tracks),
+            patch.object(self.worker, "attach_music_upload_track"),
+            patch.object(self.worker, "finish_music_upload_task", return_value={"terminal": True}),
+            patch.object(
+                self.worker.uuid,
+                "uuid4",
+                return_value=self.worker.uuid.UUID("00000000-0000-4000-8000-000000000001"),
+            ),
+        ):
+            self.worker.process_music_upload_task(task)
+
+        inserted = tracks.upsert.call_args.args[0]
+        metadata = inserted["metadata"]
+        self.assertEqual(metadata["spotify_id"], task["source_track_id"])
+        self.assertEqual(metadata["spotify_url"], task["source_url"])
+        self.assertEqual(metadata["spotify_album"], task["album"])
+        self.assertEqual(metadata["isrc"], "BRABC1234567")
+        self.assertEqual(metadata["source"], "admin_upload")
+
     def test_upload_failure_only_cleans_staging_after_terminal_outcome(self):
         task = {
             "task_id": "task-upload",
@@ -1455,6 +1653,36 @@ class AsyncTrackProcessingTests(unittest.TestCase):
         )
         self.assertTrue(rpc_mock.call_args_list[-1].args[1]["p_success"])
         close_circuit.assert_called_once()
+
+    def test_preventive_canary_uses_global_slot_without_playlist(self):
+        def rpc(name, _params):
+            call = MagicMock()
+            call.execute.return_value = Mock(
+                data={"claimed": True, "preventive": True, "probe_playlist_id": None}
+                if name == "worker_claim_youtube_probe"
+                else {"healthy": True}
+            )
+            return call
+
+        def download_canary(_entry, workdir, **_kwargs):
+            path = os.path.join(workdir, "preventive-canary.webm")
+            with open(path, "wb") as output:
+                output.write(b"preventive-canary")
+            return path
+
+        with (
+            patch.object(self.worker, "YOUTUBE_CANARY_URL", "https://www.youtube.com/watch?v=abcdefghijk"),
+            patch.object(self.worker.supabase, "rpc", side_effect=rpc),
+            patch.object(self.worker, "download_one", side_effect=download_canary),
+            patch.object(self.worker, "acquire_music_operation_slot", return_value="lease-preventive") as acquire,
+            patch.object(self.worker, "release_music_operation_slot") as release,
+            patch.object(self.worker, "close_youtube_circuit"),
+        ):
+            self.assertTrue(self.worker.maybe_probe_youtube_provider())
+
+        acquire.assert_called_once()
+        self.assertEqual(acquire.call_args.args[:2], ("youtube", None))
+        release.assert_called_once_with("lease-preventive")
 
     def test_spotify_transient_failures_wait_one_then_five_minutes(self):
         for attempts, expected_delay in ((1, 60), (2, 300)):

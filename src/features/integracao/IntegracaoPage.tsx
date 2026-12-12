@@ -49,6 +49,15 @@ function formatDuration(seconds: number | null | undefined) {
   return `${hours}h ${minutes % 60}min`;
 }
 
+function providerStatusLabel(status: "healthy" | "degraded" | "blocked" | "probing") {
+  return {
+    healthy: "disponível",
+    degraded: "instável",
+    blocked: "pausado",
+    probing: "verificando",
+  }[status];
+}
+
 function errorMessage(error: unknown) {
   return error instanceof Error ? error.message : "Não foi possível concluir a ação.";
 }
@@ -232,10 +241,13 @@ export function IntegracaoPage() {
                     <span className={cn(
                       "rounded-full px-2.5 py-1 text-xs font-medium",
                       importHealth.provider.status === "healthy" ? "bg-success/20 text-success-foreground" : "bg-warning/15 text-warning-foreground",
-                    )}>YouTube: {importHealth.provider.status}</span>
+                    )}>YouTube: {providerStatusLabel(importHealth.provider.status)}</span>
                   </div>
                   <p className="mt-1 text-sm text-muted-foreground">
                     Worker {status.worker.details.version ?? "sem versão"} · réplica {status.worker.details.instance_id ?? "não informada"} · alvo {importHealth.limits.worker_replica_target} réplicas
+                  </p>
+                  <p className="mt-2 max-w-3xl text-sm text-muted-foreground">
+                    O importador reaproveita primeiro as faixas já existentes no R2. Uploads autorizados continuam disponíveis; o YouTube é usado apenas para itens ausentes e é verificado automaticamente antes de novas tentativas.
                   </p>
                   {importHealth.provider.error_message && <p className="mt-2 text-sm text-warning-foreground">{importHealth.provider.error_message}</p>}
                   {importHealth.provider.status !== "healthy" && (
@@ -244,11 +256,9 @@ export function IntegracaoPage() {
                     </p>
                   )}
                 </div>
-                {importHealth.provider.status !== "healthy" && (
-                  <Button variant="outline" size="sm" onClick={() => providerMutation.mutate()} disabled={providerMutation.isPending}>
-                    <RefreshCw className={cn("h-4 w-4", providerMutation.isPending && "animate-spin")} /> Testar canário agora
-                  </Button>
-                )}
+                <Button variant="outline" size="sm" onClick={() => providerMutation.mutate()} disabled={providerMutation.isPending || importHealth.provider.status === "probing"}>
+                  <RefreshCw className={cn("h-4 w-4", (providerMutation.isPending || importHealth.provider.status === "probing") && "animate-spin")} /> Verificar YouTube agora
+                </Button>
               </div>
               <div className="mt-5 grid grid-cols-2 gap-2 sm:grid-cols-4 xl:grid-cols-8">
                 <QueueMetric label="Playlists ativas" value={importHealth.active_playlists} />
@@ -262,6 +272,9 @@ export function IntegracaoPage() {
               </div>
               <p className="mt-3 text-xs text-muted-foreground">
                 Limites: {importHealth.limits.active_playlists} playlists · 1 faixa/playlist · {importHealth.limits.youtube_global} YouTube globais · {importHealth.limits.uploads_global} uploads · início a cada {importHealth.limits.youtube_spacing_seconds}s
+              </p>
+              <p className="mt-1 text-xs text-muted-foreground">
+                Último teste aprovado: {formatDate(importHealth.provider.last_success_at)} · última falha: {formatDate(importHealth.provider.last_failure_at)} · próxima verificação automática: {formatDate(importHealth.provider.next_probe_at)}
               </p>
             </Card>
           )}

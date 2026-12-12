@@ -38,8 +38,12 @@ export type MusicImportHealth = {
   provider: {
     provider: string;
     status: "healthy" | "degraded" | "blocked" | "probing";
+    consecutive_failures: number;
+    first_failure_at: string | null;
+    last_failure_at: string | null;
     next_probe_at: string | null;
     last_success_at: string | null;
+    updated_at: string;
     error_code: string | null;
     error_message: string | null;
     circuit_open_seconds: number;

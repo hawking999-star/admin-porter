@@ -1,0 +1,33 @@
+name: Validar imagem do worker
+
+on:
+  push:
+    paths:
+      - "railway-worker/**"
+      - ".github/workflows/worker-image.yml"
+  pull_request:
+    paths:
+      - "railway-worker/**"
+      - ".github/workflows/worker-image.yml"
+  workflow_dispatch:
+  schedule:
+    - cron: "50 6 * * 1"
+      timezone: "America/Sao_Paulo"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: worker-image-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'schedule' }}
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - name: Construir a imagem sem publicar
+        run: docker build --pull --tag porter-music-worker:ci railway-worker
+      - name: Executar os testes dentro da imagem
+        run: docker run --rm porter-music-worker:ci python -m unittest discover -s tests

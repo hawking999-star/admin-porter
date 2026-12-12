@@ -131,6 +131,12 @@ begin
   if v_job_row.operational_status <> 'queued' or v_job_row.next_attempt_at > now() then
     raise exception 'successful canary did not resume waiting job';
   end if;
+  select * into v_health from private.music_provider_health where provider = 'youtube';
+  if v_health.status <> 'healthy'
+     or v_health.next_probe_at < now() + interval '5 hours 55 minutes'
+     or v_health.next_probe_at > now() + interval '6 hours 5 minutes' then
+    raise exception 'successful canary did not schedule a preventive probe: %', row_to_json(v_health);
+  end if;
 
   update public.download_jobs
      set status = 'running', operational_status = 'processing', locked_at = now()
