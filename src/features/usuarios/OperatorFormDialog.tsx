@@ -79,8 +79,6 @@ export function OperatorFormDialog({
   const [sessionPolicy, setSessionPolicy] = useState("single");
   const [active, setActive] = useState(true);
   const [shiftKind, setShiftKind] = useState("none");
-  const [shiftStart, setShiftStart] = useState("07:00");
-  const [shiftEnd, setShiftEnd] = useState("16:00");
 
   useEffect(() => {
     if (open) {
@@ -96,8 +94,6 @@ export function OperatorFormDialog({
       setSessionPolicy(operator?.session_policy ?? "single");
       setActive(operator?.active ?? true);
       setShiftKind(operator?.shift_kind ?? "none");
-      setShiftStart(operator?.shift_start ? operator.shift_start.slice(0, 5) : "07:00");
-      setShiftEnd(operator?.shift_end ? operator.shift_end.slice(0, 5) : "16:00");
     }
   }, [open, operator]);
 
@@ -139,9 +135,8 @@ export function OperatorFormDialog({
           active,
         });
       }
-      // Turno: 12x36 usa horário fixo; 6x1 usa o horário informado.
       if (operatorId) {
-        await setOperatorShift(operatorId, shiftKind, shiftStart, shiftEnd);
+        await setOperatorShift(operatorId, shiftKind);
       }
     },
     onSuccess: () => {
@@ -366,34 +361,8 @@ export function OperatorFormDialog({
                   ))}
                 </SelectContent>
               </Select>
-              {shiftKind === "6x1" && (
-                <div className="grid grid-cols-2 gap-3 pt-1">
-                  <div className="space-y-1">
-                    <Label htmlFor="shift_start" className="text-xs text-muted-foreground">
-                      Início
-                    </Label>
-                    <Input
-                      id="shift_start"
-                      type="time"
-                      value={shiftStart}
-                      onChange={(e) => setShiftStart(e.target.value)}
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <Label htmlFor="shift_end" className="text-xs text-muted-foreground">
-                      Fim
-                    </Label>
-                    <Input
-                      id="shift_end"
-                      type="time"
-                      value={shiftEnd}
-                      onChange={(e) => setShiftEnd(e.target.value)}
-                    />
-                  </div>
-                </div>
-              )}
               <p className="text-xs text-muted-foreground">
-                12x36 tem horário fixo. No 6x1 você define o horário (varia por condomínio).
+                Diurno: 06h–18h. Noturno: 18h–06h. Os dois funcionam todos os dias.
               </p>
               {active && shiftKind === "none" && (
                 <p

@@ -31,6 +31,14 @@ class MusicSecurityTests(unittest.TestCase):
             youtube.normalized_url,
             "https://www.youtube.com/watch?v=hQf7MeBTR2E",
         )
+        mix = parse_supported_music_url(
+            "https://www.youtube.com/watch?v=hQf7MeBTR2E&list=RDhQf7MeBTR2E&start_radio=1"
+        )
+        self.assertEqual(mix.resource_type, "playlist")
+        self.assertEqual(
+            mix.normalized_url,
+            "https://www.youtube.com/watch?v=hQf7MeBTR2E&list=RDhQf7MeBTR2E",
+        )
 
     def test_rejects_arbitrary_hosts_credentials_ports_and_non_video_replacement(self):
         invalid = (
@@ -45,6 +53,14 @@ class MusicSecurityTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             require_youtube_video_url(
                 "https://www.youtube.com/playlist?list=PL1234567890"
+            )
+        with self.assertRaises(ValueError):
+            parse_supported_music_url(
+                "https://www.youtube.com/playlist?list=RDhQf7MeBTR2E"
+            )
+        with self.assertRaises(ValueError):
+            parse_supported_music_url(
+                "https://www.youtube.com/watch?v=hQf7MeBTR2E&list=WL"
             )
 
     def test_resolver_endpoint_blocks_private_networks_and_redirect_surface(self):

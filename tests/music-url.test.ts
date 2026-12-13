@@ -35,6 +35,16 @@ test("normaliza vídeos e playlists do YouTube", () => {
       ?.normalizedUrl,
     "https://www.youtube.com/playlist?list=PL1234567890",
   );
+  assert.deepEqual(
+    parseMusicUrl("https://www.youtube.com/watch?v=hQf7MeBTR2E&list=RDhQf7MeBTR2E&start_radio=1"),
+    {
+      source: "youtube",
+      resourceType: "playlist",
+      resourceId: "RDhQf7MeBTR2E",
+      originalUrl: "https://www.youtube.com/watch?v=hQf7MeBTR2E&list=RDhQf7MeBTR2E&start_radio=1",
+      normalizedUrl: "https://www.youtube.com/watch?v=hQf7MeBTR2E&list=RDhQf7MeBTR2E",
+    },
+  );
 });
 
 test("rejeita recursos e domínios não suportados", () => {
@@ -49,6 +59,7 @@ test("rejeita recursos e domínios não suportados", () => {
     "https://m.youtube.com/watch?v=hQf7MeBTR2E",
     "https://www.youtube.com/channel/abc",
     "https://www.youtube.com/playlist?list=RD1234567890",
+    "https://www.youtube.com/watch?v=hQf7MeBTR2E&list=WL",
     "not a url",
   ];
 

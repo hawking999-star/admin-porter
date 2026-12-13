@@ -12,10 +12,14 @@ const SPOTIFY_ID = /^[A-Za-z0-9]{22}$/;
 const YOUTUBE_VIDEO_ID = /^[A-Za-z0-9_-]{11}$/;
 const YOUTUBE_PLAYLIST_ID = /^[A-Za-z0-9_-]+$/;
 const YOUTUBE_HOSTS = new Set(["youtube.com", "www.youtube.com", "music.youtube.com"]);
-const AUTO_YOUTUBE_PLAYLIST_PREFIXES = ["RD", "UL", "LL", "WL"];
+const PRIVATE_YOUTUBE_PLAYLIST_PREFIXES = ["UL", "LL", "WL"];
 
-function isAutomaticYoutubePlaylist(id: string) {
-  return AUTO_YOUTUBE_PLAYLIST_PREFIXES.some((prefix) => id.startsWith(prefix));
+function isPrivateYoutubePlaylist(id: string) {
+  return PRIVATE_YOUTUBE_PLAYLIST_PREFIXES.some((prefix) => id.startsWith(prefix));
+}
+
+function isYoutubeMix(id: string) {
+  return id.startsWith("RD");
 }
 
 function parseSpotifyUrl(url: URL, originalUrl: string): ParsedMusicUrl | null {
@@ -39,14 +43,21 @@ function parseSpotifyUrl(url: URL, originalUrl: string): ParsedMusicUrl | null {
   };
 }
 
-function youtubePlaylistResult(resourceId: string, originalUrl: string): ParsedMusicUrl | null {
-  if (!YOUTUBE_PLAYLIST_ID.test(resourceId) || isAutomaticYoutubePlaylist(resourceId)) return null;
+function youtubePlaylistResult(
+  resourceId: string,
+  originalUrl: string,
+  seedVideoId?: string | null,
+): ParsedMusicUrl | null {
+  if (!YOUTUBE_PLAYLIST_ID.test(resourceId) || isPrivateYoutubePlaylist(resourceId)) return null;
+  if (isYoutubeMix(resourceId) && !YOUTUBE_VIDEO_ID.test(seedVideoId ?? "")) return null;
   return {
     source: "youtube",
     resourceType: "playlist",
     resourceId,
     originalUrl,
-    normalizedUrl: `https://www.youtube.com/playlist?list=${resourceId}`,
+    normalizedUrl: isYoutubeMix(resourceId)
+      ? `https://www.youtube.com/watch?v=${seedVideoId}&list=${resourceId}`
+      : `https://www.youtube.com/playlist?list=${resourceId}`,
   };
 }
 
@@ -65,14 +76,14 @@ function parseYoutubeUrl(url: URL, originalUrl: string): ParsedMusicUrl | null {
   if (url.port || url.username || url.password) return null;
 
   const playlistId = url.searchParams.get("list");
-  if (playlistId && (!YOUTUBE_PLAYLIST_ID.test(playlistId) || isAutomaticYoutubePlaylist(playlistId))) {
+  if (playlistId && (!YOUTUBE_PLAYLIST_ID.test(playlistId) || isPrivateYoutubePlaylist(playlistId))) {
     return null;
   }
 
   if (url.hostname === "youtu.be") {
     const segments = url.pathname.split("/").filter(Boolean);
     if (segments.length !== 1) return null;
-    if (playlistId) return youtubePlaylistResult(playlistId, originalUrl);
+    if (playlistId) return youtubePlaylistResult(playlistId, originalUrl, segments[0]);
     return youtubeVideoResult(segments[0], originalUrl);
   }
 
@@ -83,8 +94,9 @@ function parseYoutubeUrl(url: URL, originalUrl: string): ParsedMusicUrl | null {
   }
 
   if (url.pathname === "/watch") {
-    if (playlistId) return youtubePlaylistResult(playlistId, originalUrl);
-    return youtubeVideoResult(url.searchParams.get("v") ?? "", originalUrl);
+    const videoId = url.searchParams.get("v") ?? "";
+    if (playlistId) return youtubePlaylistResult(playlistId, originalUrl, videoId);
+    return youtubeVideoResult(videoId, originalUrl);
   }
 
   return null;

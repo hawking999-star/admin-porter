@@ -66,13 +66,12 @@ export async function listUnitOptions(): Promise<UnitOption[]> {
 
 /* --------------------------------- Turno --------------------------------- */
 
-export type ShiftKind = "12x36_dia" | "12x36_noite" | "6x1";
+export type ShiftKind = "12x36_dia" | "12x36_noite";
 
 export const SHIFT_TYPES = [
   { value: "none", label: "Sem turno" },
   { value: "12x36_dia", label: "12x36 Diurno (06h–18h)" },
   { value: "12x36_noite", label: "12x36 Noturno (18h–06h)" },
-  { value: "6x1", label: "6x1 (horário personalizado)" },
 ] as const;
 
 /** Deriva o tipo de turno a partir do nome salvo no shift. */
@@ -81,7 +80,6 @@ export function shiftKindFromName(name: string | null): ShiftKind | null {
   const n = name.trim().toLowerCase();
   if (n.includes("diurno")) return "12x36_dia";
   if (n.includes("noturno")) return "12x36_noite";
-  if (n.includes("6x1")) return "6x1";
   return null;
 }
 
@@ -90,8 +88,7 @@ export function shiftLabel(kind: ShiftKind | null, start: string | null, end: st
   if (!kind) return "—";
   const hhmm = (t: string | null) => (t ? t.slice(0, 5) : "");
   const hours = start && end ? ` · ${hhmm(start)}–${hhmm(end)}` : "";
-  const name =
-    kind === "12x36_dia" ? "12x36 Diurno" : kind === "12x36_noite" ? "12x36 Noturno" : "6x1";
+  const name = kind === "12x36_dia" ? "12x36 Diurno" : "12x36 Noturno";
   return `${name}${hours}`;
 }
 
@@ -223,18 +220,13 @@ export async function countOperatorStats(): Promise<OperatorStats> {
   };
 }
 
-/** Define/atualiza o turno do operador (12x36 fixo; 6x1 com horário). */
-export async function setOperatorShift(
-  operatorId: string,
-  kind: string,
-  start?: string | null,
-  end?: string | null,
-): Promise<void> {
+/** Define ou atualiza o turno fixo 12x36 do operador. */
+export async function setOperatorShift(operatorId: string, kind: string): Promise<void> {
   const { error } = await supabase.rpc("admin_set_operator_shift", {
     p_operator: operatorId,
     p_kind: kind,
-    p_start: kind === "6x1" ? start ?? null : null,
-    p_end: kind === "6x1" ? end ?? null : null,
+    p_start: null,
+    p_end: null,
   });
   if (error) throw error;
 }

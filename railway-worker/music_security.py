@@ -12,7 +12,7 @@ from urllib.parse import parse_qs, urlparse
 MAX_URL_LENGTH = 2048
 MAX_METADATA_TEXT_LENGTH = 300
 YOUTUBE_HOSTS = {"youtube.com", "www.youtube.com", "music.youtube.com"}
-AUTOMATIC_PLAYLIST_PREFIXES = ("RD", "UL", "LL", "WL")
+PRIVATE_PLAYLIST_PREFIXES = ("UL", "LL", "WL")
 CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]+")
 SECRET_PATTERNS = (
     re.compile(r"(?i)(authorization\s*:\s*bearer\s+)[^\s,;]+"),
@@ -102,7 +102,7 @@ def parse_supported_music_url(value: str) -> SafeMusicUrl:
     playlist_id = parse_qs(parsed.query).get("list", [""])[0]
     if playlist_id and (
         not re.fullmatch(r"[A-Za-z0-9_-]+", playlist_id)
-        or playlist_id.upper().startswith(AUTOMATIC_PLAYLIST_PREFIXES)
+        or playlist_id.upper().startswith(PRIVATE_PLAYLIST_PREFIXES)
     ):
         raise ValueError("INVALID_URL")
 
@@ -110,9 +110,14 @@ def parse_supported_music_url(value: str) -> SafeMusicUrl:
         if len(segments) != 1 or not re.fullmatch(r"[A-Za-z0-9_-]{11}", segments[0]):
             raise ValueError("INVALID_URL")
         if playlist_id:
+            normalized = (
+                f"https://www.youtube.com/watch?v={segments[0]}&list={playlist_id}"
+                if playlist_id.upper().startswith("RD")
+                else f"https://www.youtube.com/playlist?list={playlist_id}"
+            )
             return SafeMusicUrl(
                 "youtube", "playlist", playlist_id,
-                f"https://www.youtube.com/playlist?list={playlist_id}",
+                normalized,
             )
         return SafeMusicUrl(
             "youtube", "video", segments[0],
@@ -122,17 +127,28 @@ def parse_supported_music_url(value: str) -> SafeMusicUrl:
     if host not in YOUTUBE_HOSTS:
         raise ValueError("INVALID_URL")
     if parsed.path == "/playlist" and playlist_id:
+        if playlist_id.upper().startswith("RD"):
+            raise ValueError("INVALID_URL")
         return SafeMusicUrl(
             "youtube", "playlist", playlist_id,
             f"https://www.youtube.com/playlist?list={playlist_id}",
         )
     if parsed.path == "/watch":
+        video_id = parse_qs(parsed.query).get("v", [""])[0]
         if playlist_id:
+            if playlist_id.upper().startswith("RD") and not re.fullmatch(
+                r"[A-Za-z0-9_-]{11}", video_id
+            ):
+                raise ValueError("INVALID_URL")
+            normalized = (
+                f"https://www.youtube.com/watch?v={video_id}&list={playlist_id}"
+                if playlist_id.upper().startswith("RD")
+                else f"https://www.youtube.com/playlist?list={playlist_id}"
+            )
             return SafeMusicUrl(
                 "youtube", "playlist", playlist_id,
-                f"https://www.youtube.com/playlist?list={playlist_id}",
+                normalized,
             )
-        video_id = parse_qs(parsed.query).get("v", [""])[0]
         if re.fullmatch(r"[A-Za-z0-9_-]{11}", video_id):
             return SafeMusicUrl(
                 "youtube", "video", video_id,
