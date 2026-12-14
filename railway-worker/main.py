@@ -914,6 +914,8 @@ def list_playlist_entries(url: str) -> tuple[list[dict], list[dict]]:
         # A Mix can extend indefinitely. Bound extraction, not just the output,
         # so yt-dlp never expands a radio feed without an end.
         opts["playlistend"] = MAX_TRACKS
+        # Resolve the watch-to-radio redirect, but keep individual entries flat.
+        opts["extract_flat"] = "in_playlist"
     if POT_PROVIDER_BASE_URL:
         opts["extractor_args"] = {
             "youtube": {"player_client": [YT_PLAYER_CLIENTS[0]]},

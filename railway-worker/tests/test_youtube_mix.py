@@ -17,6 +17,7 @@ class YoutubeMixTests(unittest.TestCase):
                 "https://youtu.be/hQf7MeBTR2E?list=RDhQf7MeBTR2E&start_radio=1"
             )
         self.assertEqual(factory.call_args.args[0]["playlistend"], worker.MAX_TRACKS)
+        self.assertEqual(factory.call_args.args[0]["extract_flat"], "in_playlist")
         downloader.extract_info.assert_called_once_with(
             "https://www.youtube.com/watch?v=hQf7MeBTR2E&list=RDhQf7MeBTR2E", download=False
         )
