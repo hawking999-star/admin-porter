@@ -105,6 +105,16 @@ class AsyncTrackProcessingTests(unittest.TestCase):
         self.assertEqual(update_job.call_args.kwargs["status"], "queued")
         self.assertIsNone(update_job.call_args.kwargs["locked_at"])
 
+    def test_storage_capacity_limit_aborts_with_actionable_message(self):
+        code, message = self.worker.classify_error(
+            ValueError("R2_STORAGE_CAPACITY_LIMIT")
+        )
+
+        self.assertEqual(code, "R2_STORAGE_CAPACITY_LIMIT")
+        self.assertIn("teto operacional", message)
+        self.assertIn(code, self.worker.JOB_ABORT_CODES)
+        self.assertIn(code, self.worker.NON_RETRYABLE_JOB_CODES)
+
     def test_track_configuration_is_centralized_and_bounded(self):
         self.assertEqual(self.worker.TRACK_CONCURRENCY, 1)
         self.assertEqual(self.worker.TRACK_MAX_ATTEMPTS, 2)

@@ -201,6 +201,7 @@ JOB_ABORT_CODES = {
     "SUPABASE_PERMISSION_DENIED",
     "SUPABASE_ERROR",
     "R2_ACCESS_DENIED",
+    "R2_STORAGE_CAPACITY_LIMIT",
     "R2_ERROR",
     "SPOTIFY_METADATA_ERROR",
     "SPOTIFY_RESOLVE_TIMEOUT",
@@ -214,6 +215,7 @@ NON_RETRYABLE_JOB_CODES = {
     "WORKER_ENV_MISSING",
     "SUPABASE_PERMISSION_DENIED",
     "R2_ACCESS_DENIED",
+    "R2_STORAGE_CAPACITY_LIMIT",
     "SPOTIFY_LINK_UNAVAILABLE",
 }
 SPOTIFY_TRANSIENT_JOB_CODES = {
@@ -578,6 +580,11 @@ def classify_error(exc_or_message, context: str | None = None) -> tuple[str, str
         return (
             "TRACK_NOT_AVAILABLE",
             "A versão anterior desta faixa foi removida. Tente novamente para baixar a substituta.",
+        )
+    if "R2_STORAGE_CAPACITY_LIMIT" in raw:
+        return (
+            "R2_STORAGE_CAPACITY_LIMIT",
+            "O armazenamento atingiu o teto operacional configurado. Ajuste o limite antes de reenfileirar.",
         )
     if "PRINCIPAL_TRACK_LIMIT_REACHED" in raw:
         return (
