@@ -43,6 +43,68 @@ class AsyncTrackProcessingTests(unittest.TestCase):
     def setUp(self):
         self.worker.reset_youtube_format_failures()
 
+    def test_active_job_heartbeat_refreshes_download_job_lease(self):
+        query = MagicMock()
+        query.update.return_value = query
+        query.in_.return_value = query
+        query.eq.return_value = query
+        query.execute.return_value = Mock(data=[])
+
+        self.worker.register_active_job("job-lease")
+        try:
+            refreshed = self.worker.refresh_active_job_leases(
+                Mock(table=Mock(return_value=query))
+            )
+        finally:
+            self.worker.unregister_active_job("job-lease")
+
+        self.assertEqual(refreshed, ["job-lease"])
+        payload = query.update.call_args.args[0]
+        self.assertEqual(payload["locked_at"], payload["updated_at"])
+        query.in_.assert_called_once_with("id", ["job-lease"])
+        query.eq.assert_called_once_with("status", "running")
+
+    def test_stale_job_recovery_uses_lease_and_ignores_active_jobs(self):
+        query = MagicMock()
+        query.select.return_value = query
+        query.eq.return_value = query
+        query.execute.return_value = Mock(
+            data=[
+                {
+                    "id": "job-stale",
+                    "attempts": 1,
+                    "locked_at": "2026-01-01T00:00:00+00:00",
+                },
+                {
+                    "id": "job-active",
+                    "attempts": 1,
+                    "locked_at": "2026-01-01T00:00:00+00:00",
+                },
+                {
+                    "id": "job-fresh",
+                    "attempts": 1,
+                    "locked_at": self.worker.now_iso(),
+                },
+            ]
+        )
+
+        with (
+            patch.object(self.worker.supabase, "table", return_value=query),
+            patch.object(
+                self.worker,
+                "active_job_ids_snapshot",
+                return_value=["job-active"],
+            ),
+            patch.object(self.worker, "update_job") as update_job,
+        ):
+            self.worker.recover_stale_running_jobs()
+
+        query.select.assert_called_once_with("id, attempts, locked_at")
+        update_job.assert_called_once()
+        self.assertEqual(update_job.call_args.args[0], "job-stale")
+        self.assertEqual(update_job.call_args.kwargs["status"], "queued")
+        self.assertIsNone(update_job.call_args.kwargs["locked_at"])
+
     def test_track_configuration_is_centralized_and_bounded(self):
         self.assertEqual(self.worker.TRACK_CONCURRENCY, 1)
         self.assertEqual(self.worker.TRACK_MAX_ATTEMPTS, 2)

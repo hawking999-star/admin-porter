@@ -108,6 +108,11 @@ STORAGE_AUDIT_INTERVAL_SECONDS = max(int(env("STORAGE_AUDIT_INTERVAL_SECONDS", "
 STORAGE_AUDIT_START_DELAY_SECONDS = max(int(env("STORAGE_AUDIT_START_DELAY_SECONDS", "60")), 10)
 STORAGE_DELETION_POLL_SECONDS = max(int(env("STORAGE_DELETION_POLL_SECONDS", "30")), 5)
 WORKER_HEARTBEAT_SECONDS = min(max(int(env("WORKER_HEARTBEAT_SECONDS", "30")), 10), 60)
+STALE_RUNNING_JOB_SECONDS = max(
+    int(env("STALE_RUNNING_JOB_SECONDS", "120")),
+    WORKER_HEARTBEAT_SECONDS * 3,
+    60,
+)
 R2_HEALTHCHECK_SECONDS = min(max(int(env("R2_HEALTHCHECK_SECONDS", "300")), 60), 1800)
 WORKER_VERSION = env("RAILWAY_GIT_COMMIT_SHA", env("WORKER_VERSION", "local"))[:64]
 WORKER_INSTANCE_ID = env(
@@ -304,6 +309,8 @@ _WORKER_STATE: dict = {
     "activity": "Inicializando o Worker",
     "activity_at": now_iso(),
 }
+_ACTIVE_JOB_IDS_LOCK = threading.Lock()
+_ACTIVE_JOB_IDS: set[str] = set()
 
 
 def set_worker_state(status: str, activity: str, job_id: str | None = None) -> None:
@@ -320,6 +327,41 @@ def set_worker_state(status: str, activity: str, job_id: str | None = None) -> N
 def worker_state_snapshot() -> dict:
     with _WORKER_STATE_LOCK:
         return dict(_WORKER_STATE)
+
+
+def register_active_job(job_id: str | None) -> None:
+    if not job_id:
+        return
+    with _ACTIVE_JOB_IDS_LOCK:
+        _ACTIVE_JOB_IDS.add(job_id)
+
+
+def unregister_active_job(job_id: str | None) -> None:
+    if not job_id:
+        return
+    with _ACTIVE_JOB_IDS_LOCK:
+        _ACTIVE_JOB_IDS.discard(job_id)
+
+
+def active_job_ids_snapshot() -> list[str]:
+    with _ACTIVE_JOB_IDS_LOCK:
+        return sorted(_ACTIVE_JOB_IDS)
+
+
+def refresh_active_job_leases(client) -> list[str]:
+    """Mantém vivos apenas os jobs que esta réplica realmente está executando."""
+    job_ids = active_job_ids_snapshot()
+    if not job_ids:
+        return []
+    heartbeat_at = now_iso()
+    (
+        client.table("download_jobs")
+        .update({"locked_at": heartbeat_at, "updated_at": heartbeat_at})
+        .in_("id", job_ids)
+        .eq("status", "running")
+        .execute()
+    )
+    return job_ids
 
 
 def heartbeat_loop() -> None:
@@ -343,10 +385,12 @@ def heartbeat_loop() -> None:
             next_r2_check_at = time.monotonic() + R2_HEALTHCHECK_SECONDS
 
         state = worker_state_snapshot()
+        active_job_ids = active_job_ids_snapshot()
         details = {
             "version": WORKER_VERSION,
             "instance_id": WORKER_INSTANCE_ID,
             "current_job_id": state.get("current_job_id"),
+            "active_job_ids": active_job_ids,
             "activity": state.get("activity"),
             "activity_at": state.get("activity_at"),
             "r2_status": r2_status,
@@ -355,6 +399,7 @@ def heartbeat_loop() -> None:
             "poll_seconds": POLL_SECONDS,
         }
         try:
+            refresh_active_job_leases(heartbeat_client)
             heartbeat_client.rpc(
                 "worker_record_service_heartbeat",
                 {
@@ -820,15 +865,28 @@ def attach_music_upload_track(task_id: str, track_id: str) -> dict:
 
 def recover_stale_running_jobs():
     """Recupera jobs abandonados por restart/crash sem disputar jobs ativos."""
-    cutoff = (datetime.now(timezone.utc) - timedelta(seconds=STALE_JOB_SECONDS)).isoformat()
-    stale = (
+    cutoff = datetime.now(timezone.utc) - timedelta(seconds=STALE_RUNNING_JOB_SECONDS)
+    running = (
         supabase.table("download_jobs")
-        .select("id, attempts")
+        .select("id, attempts, locked_at")
         .eq("status", "running")
-        .lt("updated_at", cutoff)
         .execute()
     )
-    for job in stale.data or []:
+    locally_active = set(active_job_ids_snapshot())
+    for job in running.data or []:
+        if job.get("id") in locally_active:
+            continue
+        locked_at_raw = job.get("locked_at")
+        try:
+            locked_at = (
+                datetime.fromisoformat(str(locked_at_raw).replace("Z", "+00:00"))
+                if locked_at_raw
+                else None
+            )
+        except ValueError:
+            locked_at = None
+        if locked_at is not None and locked_at.astimezone(timezone.utc) >= cutoff:
+            continue
         attempts = job.get("attempts") or 0
         if attempts >= MAX_ATTEMPTS:
             update_job(
@@ -837,9 +895,10 @@ def recover_stale_running_jobs():
                 error="worker interrompido durante a importação",
                 error_code="WORKER_STALE_TIMEOUT",
                 error_message="Falha ao importar: o Worker foi interrompido durante o processamento.",
-                error_details={"stale_after_seconds": STALE_JOB_SECONDS},
+                error_details={"stale_after_seconds": STALE_RUNNING_JOB_SECONDS},
                 last_error_at=now_iso(),
                 finished_at=now_iso(),
+                locked_at=None,
             )
             log(f"Job {job['id']} abandonado finalizado após {attempts} tentativa(s).")
         else:
@@ -854,6 +913,7 @@ def recover_stale_running_jobs():
                 last_error_at=None,
                 started_at=None,
                 finished_at=None,
+                locked_at=None,
             )
             log(f"Job {job['id']} abandonado voltou para a fila.")
 
@@ -3972,11 +4032,15 @@ def check_ffmpeg():
 
 
 def run_download_job(job: dict) -> None:
+    job_id = job.get("id")
+    register_active_job(job_id)
     try:
         process_job(job)
     except Exception as exc:  # noqa: BLE001
-        log(f"Job {job.get('id')} falhou: {exc.__class__.__name__}")
+        log(f"Job {job_id} falhou: {exc.__class__.__name__}")
         fail_job(job, exc)
+    finally:
+        unregister_active_job(job_id)
 
 
 def main():
