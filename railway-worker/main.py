@@ -910,6 +910,10 @@ def list_playlist_entries(url: str) -> tuple[list[dict], list[dict]]:
         "skip_download": True,
         "socket_timeout": YTDLP_NETWORK_TIMEOUT_SECONDS,
     }
+    if parsed_source.resource_type == "playlist" and parsed_source.resource_id.upper().startswith("RD"):
+        # A Mix can extend indefinitely. Bound extraction, not just the output,
+        # so yt-dlp never expands a radio feed without an end.
+        opts["playlistend"] = MAX_TRACKS
     if POT_PROVIDER_BASE_URL:
         opts["extractor_args"] = {
             "youtube": {"player_client": [YT_PLAYER_CLIENTS[0]]},
