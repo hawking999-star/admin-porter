@@ -1399,7 +1399,7 @@ def previous_request_items_for_retry(
     items_result = (
         supabase.table("playlist_request_tracks")
         .select(
-            "download_job_id,position,item_status,error_message,last_error_code,track_id,"
+            "download_job_id,position,item_status,attempts,error_message,last_error_code,track_id,"
             "youtube_url,youtube_video_id,match_confidence,metadata"
         )
         .eq("playlist_request_id", request_id)
@@ -1438,7 +1438,7 @@ def sync_request_items(
     existing_result = (
         supabase.table("playlist_request_tracks")
         .select(
-            "position,item_status,error_message,last_error_code,track_id,"
+            "position,item_status,attempts,error_message,last_error_code,track_id,"
             "youtube_url,youtube_video_id,match_confidence,metadata"
         )
         .eq("download_job_id", job_id)
@@ -1509,6 +1509,16 @@ def sync_request_items(
                         or ((previous or {}).get("youtube_url"))
                     )
                 ),
+                # Uma nova execução do mesmo job precisa renovar também o orçamento
+                # de tentativas da faixa. Sem isso, itens que esgotaram as duas
+                # tentativas antes de um defer do provedor voltavam como ``resolved``,
+                # mas a RPC de claim recusava processá-los por attempts=2.
+                "attempts": (
+                    int((previous or {}).get("attempts") or 0)
+                    if preserve_previous
+                    else 0
+                ),
+                "locked_at": None,
                 "youtube_video_id": (
                     (previous or {}).get("youtube_video_id")
                     if preserve_previous
@@ -1577,6 +1587,12 @@ def sync_request_items(
                     if preserve_previous
                     else request_item_status_from_code(code)
                 ),
+                "attempts": (
+                    int((previous or {}).get("attempts") or 0)
+                    if preserve_previous
+                    else 0
+                ),
+                "locked_at": None,
                 "source_track_id": entry.get("spotify_id"),
                 "source_url": entry.get("spotify_url"),
                 "youtube_url": (

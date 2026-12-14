@@ -588,6 +588,46 @@ class AsyncTrackProcessingTests(unittest.TestCase):
         self.assertIsNone(payload[1]["last_error_code"])
         self.assertIsNone(payload[1]["error_message"])
 
+    def test_same_job_retry_resets_exhausted_track_attempts(self):
+        query = Mock()
+        query.select.return_value = query
+        query.eq.return_value = query
+        query.execute.return_value = Mock(
+            data=[
+                {
+                    "position": 1,
+                    "item_status": "failed",
+                    "attempts": 2,
+                    "error_message": "Sessão anterior indisponível",
+                    "last_error_code": "YOUTUBE_COOKIES_INVALID",
+                    "track_id": None,
+                    "youtube_url": "https://www.youtube.com/watch?v=abcdefghijk",
+                    "youtube_video_id": "abcdefghijk",
+                    "match_confidence": None,
+                    "metadata": {},
+                }
+            ]
+        )
+        query.upsert.return_value = query
+        entry = {
+            "id": "abcdefghijk",
+            "request_position": 1,
+            "title": "Faixa recuperada",
+            "artists": ["Artista"],
+            "duration": 180,
+            "spotify_match_status": "matched",
+        }
+
+        with patch.object(self.worker.supabase, "table", return_value=query):
+            self.worker.sync_request_items("request-1", "job-1", [entry], [])
+
+        payload = query.upsert.call_args.args[0][0]
+        self.assertEqual(payload["item_status"], "resolved")
+        self.assertEqual(payload["attempts"], 0)
+        self.assertIsNone(payload["locked_at"])
+        self.assertIsNone(payload["last_error_code"])
+        self.assertIsNone(payload["error_message"])
+
     def test_retry_history_prefers_decisive_state_over_reopened_review(self):
         jobs_query = MagicMock()
         jobs_query.select.return_value = jobs_query
