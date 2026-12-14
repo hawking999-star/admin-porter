@@ -115,6 +115,15 @@ class AsyncTrackProcessingTests(unittest.TestCase):
         self.assertIn(code, self.worker.JOB_ABORT_CODES)
         self.assertIn(code, self.worker.NON_RETRYABLE_JOB_CODES)
 
+    def test_expired_youtube_session_has_actionable_message(self):
+        code, message = self.worker.classify_error(
+            RuntimeError("YOUTUBE_COOKIES_INVALID")
+        )
+
+        self.assertEqual(code, "YOUTUBE_COOKIES_INVALID")
+        self.assertIn("sessão do YouTube expirou", message)
+        self.assertIn("retomará", message)
+
     def test_track_configuration_is_centralized_and_bounded(self):
         self.assertEqual(self.worker.TRACK_CONCURRENCY, 1)
         self.assertEqual(self.worker.TRACK_MAX_ATTEMPTS, 2)

@@ -530,9 +530,15 @@ def classify_error(exc_or_message, context: str | None = None) -> tuple[str, str
     # Sentinelas internas do importador: comparar no texto ORIGINAL (case-sensitive).
     # Ficam no topo para não serem "engolidas" pelas regras genéricas abaixo.
     if "YOUTUBE_COOKIES_MISSING" in raw:
-        return "YOUTUBE_COOKIES_MISSING", "O importador do YouTube está se recuperando automaticamente."
+        return (
+            "YOUTUBE_COOKIES_MISSING",
+            "A sessão do YouTube não está configurada. Atualize a credencial ou use upload autorizado.",
+        )
     if "YOUTUBE_COOKIES_INVALID" in raw:
-        return "YOUTUBE_COOKIES_INVALID", "O importador do YouTube está se recuperando automaticamente."
+        return (
+            "YOUTUBE_COOKIES_INVALID",
+            "A sessão do YouTube expirou. Atualize a credencial; o canário retomará a fila automaticamente.",
+        )
     if "YOUTUBE_TOKEN_PROVIDER_UNAVAILABLE" in raw:
         return (
             "YOUTUBE_TOKEN_PROVIDER_UNAVAILABLE",
