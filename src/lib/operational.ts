@@ -71,3 +71,19 @@ export async function listEntityHistory(entityId: string, entityTypes: string[])
   if (error) throw error;
   return Array.isArray(data) ? data as EntityHistoryRow[] : [];
 }
+
+const HEALTH_STATE_LABEL: Record<string, string> = {
+  healthy: "Saudável",
+  degraded: "Instável",
+  offline: "Offline",
+  stalled: "Parado",
+  unknown: "Sem sinal",
+  blocked: "Pausado",
+  probing: "Verificando",
+};
+
+/** Rótulo em português para estados de saúde (worker, R2, fornecedor). */
+export function healthStateLabel(state?: string | null): string {
+  if (!state) return "Verificando";
+  return HEALTH_STATE_LABEL[state] ?? state;
+}

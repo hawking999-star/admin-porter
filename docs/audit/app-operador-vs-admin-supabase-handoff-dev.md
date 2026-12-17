@@ -57,7 +57,7 @@ Principais desalinhamentos/riscos para producao:
 
 Arquivos/contrato base:
 
-- `docs/fluxo-login-app.md`
+- `docs/app-handoff/fluxo-login-app.md`
 - `supabase/functions/resolve-login-email/index.ts`
 - `supabase/functions/provision-operator/index.ts`
 
@@ -484,11 +484,11 @@ O App pode receber dados derivados dessas tabelas via:
 
 ## Arquivos usados nesta auditoria
 
-- `docs/fluxo-login-app.md`
-- `docs/handoff-dev-app.md`
-- `docs/relatorio-chamadas-locais.md`
-- `docs/relatorio-backend-playlists-tracks.md`
-- `docs/relatorio-releases-app.md`
+- `docs/app-handoff/fluxo-login-app.md`
+- `docs/app-handoff/handoff-dev-app.md`
+- `docs/relatorios/relatorio-chamadas-locais.md`
+- `docs/relatorios/relatorio-backend-playlists-tracks.md`
+- `docs/relatorios/relatorio-releases-app.md`
 - `docs/audit/supabase-remote-vs-local-contract.md`
 - `supabase/functions/resolve-login-email/index.ts`
 - `supabase/functions/get-current-app-release/index.ts`

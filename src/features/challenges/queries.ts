@@ -25,9 +25,6 @@ export const CHALLENGE_KINDS = [
 
 export type ChallengeStatus = (typeof CHALLENGE_STATUSES)[number]["value"];
 
-export function challengeStatusLabel(v: string) {
-  return CHALLENGE_STATUSES.find((s) => s.value === v)?.label ?? v;
-}
 export function challengeKindLabel(v: string) {
   return CHALLENGE_KINDS.find((k) => k.value === v)?.label ?? v.replace(/_/g, " ");
 }

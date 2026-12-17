@@ -1,10 +1,15 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import test from "node:test";
 
 const migration = readFileSync(new URL("../supabase/migrations/20261024120000_audio_processing_console.sql", import.meta.url), "utf8");
 const revision3 = readFileSync(new URL("../supabase/migrations/20261204120000_standardize_audio_opus_revision3.sql", import.meta.url), "utf8");
-const page = readFileSync(new URL("../src/features/musicas/MusicasPage.tsx", import.meta.url), "utf8");
+// A tela de Músicas é dividida em vários arquivos; o contrato vale para a pasta inteira.
+const musicasDir = new URL("../src/features/musicas/", import.meta.url);
+const page = readdirSync(musicasDir)
+  .filter((name) => /\.tsx?$/.test(name))
+  .map((name) => readFileSync(new URL(name, musicasDir), "utf8"))
+  .join("\n");
 const layout = readFileSync(new URL("../src/components/layout/SystemHealthPopover.tsx", import.meta.url), "utf8");
 const worker = readFileSync(new URL("../railway-worker/main.py", import.meta.url), "utf8");
 const pipeline = readFileSync(new URL("../railway-worker/audio_pipeline.py", import.meta.url), "utf8");

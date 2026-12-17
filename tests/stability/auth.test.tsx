@@ -159,6 +159,24 @@ describe("isolamento de sessão", () => {
     expect(client.getQueryCache().getAll()).toHaveLength(0);
   });
 
+  it("mantém o acesso quando a revalidação falha por rede", async () => {
+    await mount();
+    client.setQueryData(["private"], "A");
+    mock.profile.mockResolvedValueOnce({ data: null, error: new Error("Failed to fetch") });
+    await act(async () => { window.dispatchEvent(new Event("focus")); });
+    await settle();
+    expect(auth.isAuthorizedAdmin).toBe(true);
+    expect(host.textContent).toBe("A");
+    expect(client.getQueryData(["private"])).toBe("A");
+  });
+
+  it("primeira validação com falha de rede não libera o acesso", async () => {
+    mock.profile.mockResolvedValueOnce({ data: null, error: new Error("Failed to fetch") });
+    await mount();
+    expect(auth.isAuthorizedAdmin).toBe(false);
+    expect(auth.authError).toBe("Failed to fetch");
+  });
+
   it("detecta revogação pelo timer mesmo sem mudança de foco ou token", async () => {
     await mount();
     vi.useFakeTimers();

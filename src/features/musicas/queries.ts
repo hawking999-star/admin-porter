@@ -28,9 +28,6 @@ export type PlaylistApproval = "draft" | "pending" | "approved" | "rejected";
 export type PlaylistImportStatus = "not_started" | "processing" | "success" | "failed";
 export type PlaylistType = "principal" | "secondary";
 
-export function playlistStatusLabel(v: string) {
-  return PLAYLIST_STATUSES.find((s) => s.value === v)?.label ?? v;
-}
 export function playlistTypeLabel(v: string) {
   return PLAYLIST_TYPES.find((t) => t.value === v)?.label ?? v;
 }
@@ -793,13 +790,6 @@ export async function listAudioProcessingTracks(input: {
   return { rows: Array.isArray(payload.rows) ? payload.rows : [], total: Number(payload.total ?? 0) };
 }
 
-export async function listAudioQualityTracks(): Promise<PaginatedResult<AudioQualityTrack>> {
-  const { data, error } = await supabase.rpc("admin_audio_quality_page", { p_limit: 50, p_offset: 0 });
-  if (error) throw error;
-  const payload = (data ?? {}) as { rows?: AudioQualityTrack[]; total?: number };
-  return { rows: Array.isArray(payload.rows) ? payload.rows : [], total: Number(payload.total ?? 0) };
-}
-
 export async function enqueueAudioReprocess(trackId: string): Promise<{ queued: boolean; status: string }> {
   const { data, error } = await supabase.rpc("admin_enqueue_audio_reprocess", { p_track_id: trackId });
   if (error) throw error;
@@ -927,17 +917,6 @@ export type OperatorMusicLibrary = {
 export type MusicLibraryFilters = PageParams & {
   search?: string;
 };
-
-export async function listOperatorMusicLibrary(): Promise<OperatorMusicLibrary[]> {
-  const { data, error } = await supabase.rpc("admin_music_library_page", {
-    p_limit: 100,
-    p_offset: 0,
-    p_search: null,
-  });
-  if (error) throw error;
-  const payload = (data ?? {}) as { rows?: unknown };
-  return (Array.isArray(payload.rows) ? payload.rows : []) as OperatorMusicLibrary[];
-}
 
 export async function listOperatorMusicLibraryPage(
   filters: MusicLibraryFilters,

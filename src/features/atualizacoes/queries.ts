@@ -437,31 +437,6 @@ export async function getCurrentAppRelease(): Promise<AppRelease | null> {
   return data ? mapRelease(data) : null;
 }
 
-export async function listReleasedNotes(): Promise<AppRelease[]> {
-  const { data, error } = await supabase
-    .from("app_release_notes")
-    .select(`
-      id, app_release_id, version_number, title, summary, content, status, published_at, created_at, updated_at,
-      created_by_admin:admin_users!app_release_notes_created_by_fkey(display_name),
-      updated_by_admin:admin_users!app_release_notes_updated_by_fkey(display_name),
-      app_releases!inner(
-        id, version, channel, status, is_current, mandatory, minimum_version, title, release_notes,
-        manifest_key, installer_key, blockmap_key, sha512, size_bytes,
-        created_at, updated_at, approved_at, released_at, blocked_at, block_reason,
-        created_by_admin:admin_users!app_releases_created_by_fkey(display_name),
-        approved_by_admin:admin_users!app_releases_approved_by_fkey(display_name),
-        released_by_admin:admin_users!app_releases_released_by_fkey(display_name),
-        blocked_by_admin:admin_users!app_releases_blocked_by_fkey(display_name)
-      )
-    `)
-    .eq("status", "published")
-    .eq("app_releases.status", "released")
-    .order("published_at", { ascending: false, nullsFirst: false })
-    .limit(5);
-  if (error) throw error;
-  return (data ?? []).map((row: any) => mapRelease({ ...row.app_releases, app_release_notes: [row] }));
-}
-
 /** Conta avisos ativos (para o card de resumo). Somente leitura. */
 export async function countActiveNotices(): Promise<number> {
   const { count, error } = await supabase

@@ -1289,7 +1289,6 @@ function ReleaseNoteRow({ note, onOpen }: { note: AppReleaseNote; onOpen: () => 
 
 function HistoryRow({ release }: { release: AppRelease }) {
   const last = lastAction(release);
-  const meta = RELEASE_STATUS_META[release.status];
   const Icon =
     release.status === "blocked" ? Ban : release.status === "released" ? CheckCircle2 : Clock;
   const iconClass =

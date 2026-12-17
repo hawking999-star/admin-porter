@@ -64,7 +64,9 @@ async function fetchAdminUser(session: Session | null): Promise<{
     .eq("active", true)
     .maybeSingle();
 
-  if (error || !data) {
+  // Falha de rede/servidor não é o mesmo que "sem permissão": quem chama decide.
+  if (error) throw error;
+  if (!data) {
     return {
       adminUser: null,
       permissionError: "Você não tem permissão para acessar o PTM ADMIN.",
@@ -119,7 +121,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       } catch (err) {
         if (!mounted || loadId !== loadIdRef.current) return;
 
-        loadedUserIdRef.current = nextSession?.user?.id ?? null;
+        // Revalidação do mesmo usuário já autorizado falhou por rede/servidor:
+        // mantém o acesso atual e tenta de novo no próximo ciclo (30s, foco ou online).
+        const nextUserId = nextSession?.user?.id ?? null;
+        if (currentProfile && nextUserId && nextUserId === loadedUserIdRef.current) {
+          setSession(currentSession);
+          return;
+        }
+
+        loadedUserIdRef.current = nextUserId;
         setSession(currentSession);
         setAdminUser(null);
         currentProfile = null;

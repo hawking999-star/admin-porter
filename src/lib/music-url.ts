@@ -122,7 +122,3 @@ export function parseMusicUrl(value: string): ParsedMusicUrl | null {
   }
   return null;
 }
-
-export function normalizeMusicUrl(value: string): string | null {
-  return parseMusicUrl(value)?.normalizedUrl ?? null;
-}

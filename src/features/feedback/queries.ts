@@ -30,10 +30,6 @@ export type FeedbackStatus = (typeof FEEDBACK_STATUSES)[number]["value"];
 export function feedbackTypeLabel(v: string) {
   return FEEDBACK_TYPES.find((t) => t.value === v)?.label ?? v;
 }
-export function feedbackStatusLabel(v: string) {
-  return FEEDBACK_STATUSES.find((s) => s.value === v)?.label ?? v;
-}
-
 /* -------------------------------- Dados ---------------------------------- */
 
 export type Feedback = {

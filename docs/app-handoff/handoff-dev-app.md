@@ -200,7 +200,7 @@ O Admin/Supabase passa a controlar qual versão do app é liberada. O upload no 
 - Auditoria: `app_release_audit`
 - Edge Function: `get-current-app-release`
 - Secret interno: `PORTER_UPDATE_INTERNAL_SECRET`
-- Handoff completo: `docs/relatorio-releases-app.md`
+- Handoff completo: `docs/relatorios/relatorio-releases-app.md`
 
 Contrato do Worker:
 
