@@ -15,19 +15,19 @@ import { cn } from "@/lib/utils";
 type Tone = "success" | "warning" | "danger" | "info" | "neutral";
 
 const TONE_CLASS: Record<Tone, string> = {
-  success: "bg-success/30 text-success-foreground ring-success/50",
-  warning: "bg-warning/15 text-warning-foreground ring-warning/40",
-  danger: "bg-destructive/10 text-destructive ring-destructive/25",
-  info: "bg-primary/10 text-primary ring-primary/25",
-  neutral: "bg-muted text-muted-foreground ring-border",
+  success: "bg-success/35 text-success-foreground",
+  warning: "bg-warning/15 text-warning-foreground",
+  danger: "bg-destructive/10 text-destructive",
+  info: "bg-primary/10 text-primary",
+  neutral: "bg-muted text-muted-foreground",
 };
 
 const TONE_DOT: Record<Tone, string> = {
-  success: "bg-success",
-  warning: "bg-warning",
-  danger: "bg-destructive",
-  info: "bg-primary",
-  neutral: "bg-muted-foreground/50",
+  success: "bg-status-online",
+  warning: "bg-status-idle",
+  danger: "bg-status-blocked",
+  info: "bg-status-call",
+  neutral: "bg-status-outside",
 };
 
 /** Registro central de status conhecidos → rótulo PT-BR + tom de cor. */
@@ -87,7 +87,7 @@ export function StatusBadge({
   return (
     <span
       className={cn(
-        "inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-semibold ring-1",
+        "inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 py-0.5 text-xs font-medium",
         TONE_CLASS[resolvedTone],
         className,
       )}

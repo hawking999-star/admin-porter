@@ -143,7 +143,7 @@ export function SpotifyRequestDetail({ p, onApprove }: { p: Playlist; onApprove:
     <section className="mt-5 space-y-4 border-t border-border pt-5">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Solicitação de músicas</p>
+          <p className="text-xs font-semibold text-muted-foreground">Solicitação de músicas</p>
           <p className="text-sm font-medium">Origem: {detail.request.source_type === "spotify" ? "Spotify" : "YouTube"} · Tipo: {detail.request.source_resource_type ?? "—"}</p>
         </div>
         {p.approval_status === "pending" && (
@@ -171,7 +171,7 @@ export function SpotifyRequestDetail({ p, onApprove }: { p: Playlist; onApprove:
         </div>
       )}
       <div>
-        <p className="mb-1 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Link original</p>
+        <p className="mb-1 text-xs font-semibold text-muted-foreground">Link original</p>
         <p className="break-all text-xs text-muted-foreground">{detail.request.original_url ?? "—"}</p>
       </div>
       <div className="grid grid-cols-4 gap-2">
@@ -187,7 +187,7 @@ export function SpotifyRequestDetail({ p, onApprove }: { p: Playlist; onApprove:
 
       {(detail.request.operator_messages ?? []).length > 0 && (
         <div className="rounded-lg border border-warning/30 bg-warning/10 p-3">
-          <p className="mb-1 text-xs font-semibold uppercase tracking-wide text-warning-foreground">
+          <p className="mb-1 text-xs font-semibold text-warning-foreground">
             Atenção
           </p>
           <ul className="space-y-1 text-sm text-warning-foreground">
@@ -200,7 +200,7 @@ export function SpotifyRequestDetail({ p, onApprove }: { p: Playlist; onApprove:
 
       {detail.request.technical_error && (
         <details className="rounded-lg border border-border bg-muted/30 p-3 text-xs text-muted-foreground">
-          <summary className="cursor-pointer font-semibold uppercase tracking-wide">
+          <summary className="cursor-pointer font-semibold">
             Diagnóstico técnico do Admin
           </summary>
           <pre className="mt-2 max-h-32 overflow-auto whitespace-pre-wrap">
@@ -210,7 +210,7 @@ export function SpotifyRequestDetail({ p, onApprove }: { p: Playlist; onApprove:
       )}
 
       <div className="flex items-center justify-between gap-2">
-        <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Faixas ({items.length})</p>
+        <p className="text-xs font-semibold text-muted-foreground">Faixas ({items.length})</p>
         <Button size="sm" variant={reviewOnly ? "default" : "outline"} onClick={() => setReviewOnly((value) => !value)}>
           <AlertTriangle className="h-4 w-4" /> Revisar sinalizadas
         </Button>

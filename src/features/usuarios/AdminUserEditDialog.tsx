@@ -1,3 +1,4 @@
+import { errorMessage } from "@/lib/errors";
 import { useEffect, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -58,7 +59,7 @@ export function AdminUserEditDialog({
       onOpenChange(false);
     },
     onError: (err: unknown) => {
-      const msg = err instanceof Error ? err.message : "Erro ao salvar";
+      const msg = errorMessage(err, "Erro ao salvar");
       toast.error("Não foi possível salvar", { description: msg });
     },
   });

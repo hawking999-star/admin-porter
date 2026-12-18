@@ -30,7 +30,6 @@ export function RequestStatCards({
         <StatCard
           key={status}
           icon={<Icon className="h-5 w-5" />}
-          iconClassName={tone}
           label={label}
           value={value}
           hint={hint}
@@ -80,7 +79,7 @@ export function RequestFilterBar({
   onCustomToChange: (value: string) => void;
 }) {
   return (
-    <div className="sticky top-3 z-20 mb-4 space-y-3 rounded-xl border border-border/80 bg-card/95 p-3 shadow-sm backdrop-blur-sm">
+    <div className="sticky top-0 z-20 mb-4 space-y-3 border-b border-border bg-card py-3">
       <div className="flex flex-wrap items-center gap-3">
         <div className="relative w-full max-w-md">
           <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
@@ -149,10 +148,10 @@ export function LibraryStatCards({
   const pageHint = pageOnly ? "Nesta página" : undefined;
   return (
     <div className="mb-5 grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
-      <StatCard icon={<Users className="h-5 w-5" />} iconClassName="bg-primary/10 text-primary" label="Operadores" value={stats.operators} loading={loading} />
-      <StatCard icon={<Library className="h-5 w-5" />} iconClassName="bg-secondary/10 text-secondary" label="Com playlists" value={stats.withPlaylists} hint={pageHint} loading={loading} />
-      <StatCard icon={<Music className="h-5 w-5" />} iconClassName="bg-success/25 text-success-foreground" label="Músicas importadas" value={stats.totalTracks} hint={pageHint} loading={loading} />
-      <StatCard icon={<AlertTriangle className="h-5 w-5" />} iconClassName="bg-destructive/10 text-destructive" label="Importações com erro" value={stats.failedImports} hint={pageHint} loading={loading} />
+      <StatCard icon={<Users className="h-5 w-5" />} label="Operadores" value={stats.operators} loading={loading} />
+      <StatCard icon={<Library className="h-5 w-5" />} label="Com playlists" value={stats.withPlaylists} hint={pageHint} loading={loading} />
+      <StatCard icon={<Music className="h-5 w-5" />} label="Músicas importadas" value={stats.totalTracks} hint={pageHint} loading={loading} />
+      <StatCard icon={<AlertTriangle className="h-5 w-5" />} label="Importações com erro" value={stats.failedImports} hint={pageHint} loading={loading} />
     </div>
   );
 }

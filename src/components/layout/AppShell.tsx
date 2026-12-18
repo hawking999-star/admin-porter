@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useIsFetching, useQueryClient } from "@tanstack/react-query";
 import { NavLink, Outlet, useLocation } from "react-router-dom";
-import { Menu, LogOut, PanelLeftClose, PanelLeftOpen, Search, ShieldCheck } from "lucide-react";
-import { navGroups, allNavItems } from "@/lib/navigation";
+import { Menu, LogOut, PanelLeftClose, PanelLeftOpen, Search } from "lucide-react";
+import { navGroups } from "@/lib/navigation";
 import { APP_ENVIRONMENT, APP_VERSION } from "@/lib/appInfo";
 import { useAuth } from "@/features/auth/AuthProvider";
 import { Button } from "@/components/ui/button";
@@ -14,98 +14,73 @@ import { UpdatedAt } from "@/components/shared/UpdatedAt";
 
 function Brand({ compact = false }: { compact?: boolean }) {
   return (
-    <div className={cn("flex min-w-0 items-center", compact ? "justify-center" : "gap-3")}>
-      <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-primary font-display text-xs font-bold tracking-tight text-primary-foreground shadow-[0_0_0_1px_rgba(255,255,255,.12)]">
+    <div className={cn("flex min-w-0 items-center", compact ? "justify-center" : "gap-2.5")}>
+      <div className="flex h-8 shrink-0 items-center justify-center rounded-md bg-board px-2 text-[13px] font-bold text-success">
         PTM
       </div>
-      {!compact && (
-        <div className="min-w-0 leading-tight">
-          <div className="truncate font-display text-sm font-semibold text-white">PTM ADMIN</div>
-          <div className="mt-0.5 text-[10px] font-semibold uppercase tracking-[0.16em] text-sidebar-foreground/45">
-            Central operacional
-          </div>
-        </div>
-      )}
+      {!compact && <div className="truncate text-[15px] font-semibold text-foreground">Porter Music Admin</div>}
     </div>
   );
 }
 
 function SidebarNav({ compact = false, onNavigate }: { compact?: boolean; onNavigate?: () => void }) {
   return (
-    <nav className={cn("flex-1 overflow-y-auto py-3", compact ? "px-2" : "px-3")} aria-label="Navegação principal">
-      <div className="space-y-5">
-        {navGroups.map((group) => (
-          <div key={group.label}>
-            {!compact && (
-              <div className="px-2.5 pb-1.5 text-[10px] font-semibold uppercase tracking-[0.16em] text-sidebar-foreground/35">
-                {group.label}
-              </div>
-            )}
-            <div className="space-y-1">
-              {group.items.map((item) => (
-                <NavLink
-                  key={item.to}
-                  to={item.to}
-                  end={item.to === "/"}
-                  onClick={onNavigate}
-                  title={compact ? item.label : undefined}
-                  className={({ isActive }) =>
-                    cn(
-                      "group relative flex h-10 items-center rounded-lg text-sm transition-colors",
-                      compact ? "justify-center px-2" : "gap-3 px-3",
-                      isActive
-                        ? "bg-sidebar-accent font-semibold text-sidebar-accent-foreground"
-                        : "text-sidebar-foreground/68 hover:bg-white/[0.06] hover:text-white",
-                    )
-                  }
-                >
-                  {({ isActive }) => (
-                    <>
-                      {isActive && <span className="absolute inset-y-2 left-0 w-0.5 rounded-r-full bg-success" />}
-                      <item.icon className="h-[17px] w-[17px] shrink-0" />
-                      {!compact && (
-                        <>
-                          <span className="min-w-0 flex-1 truncate">{item.label}</span>
-                          {!item.ready && (
-                            <span className="shrink-0 rounded-full border border-white/10 px-1.5 py-0.5 text-[8px] font-semibold uppercase tracking-wider text-sidebar-foreground/35">
-                              Breve
-                            </span>
-                          )}
-                        </>
-                      )}
-                    </>
-                  )}
-                </NavLink>
-              ))}
-            </div>
+    <nav className="flex-1 space-y-5 overflow-y-auto px-3 py-2" aria-label="Navegação principal">
+      {navGroups.map((group) => (
+        <div key={group.label}>
+          {!compact && <div className="px-3 pb-1 text-xs text-muted-foreground">{group.label}</div>}
+          <div className="space-y-0.5">
+            {group.items.map((item) => (
+              <NavLink
+                key={item.to}
+                to={item.to}
+                end={item.to === "/"}
+                onClick={onNavigate}
+                title={compact ? item.label : undefined}
+                aria-label={compact ? item.label : undefined}
+                className={({ isActive }) =>
+                  cn(
+                    "flex h-9 items-center rounded-md text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                    compact ? "justify-center" : "gap-3 px-3",
+                    isActive
+                      ? "bg-sidebar-accent font-medium text-sidebar-accent-foreground [&_svg]:text-success"
+                      : "text-sidebar-foreground hover:bg-foreground/[0.06] [&_svg]:text-muted-foreground",
+                  )
+                }
+              >
+                <item.icon className="size-4 shrink-0" />
+                {!compact && <span className="min-w-0 flex-1 truncate">{item.label}</span>}
+                {!compact && !item.ready && <span className="shrink-0 text-xs opacity-70">Em breve</span>}
+              </NavLink>
+            ))}
           </div>
-        ))}
-      </div>
+        </div>
+      ))}
     </nav>
   );
 }
 
+const ROLE_LABEL: Record<string, string> = {
+  superadmin: "Superadministrador",
+  unit_manager: "Gestor de condomínio",
+  operations_manager: "Gestor de operação",
+  content_manager: "Gestor de conteúdo",
+  challenge_manager: "Gestor de desafios",
+  release_manager: "Gestor de versões",
+  auditor: "Auditor",
+  support_readonly: "Suporte (somente leitura)",
+};
+
 function SidebarFooter({ compact = false }: { compact?: boolean }) {
-  const { session, signOut } = useAuth();
+  const { session, adminUser, signOut } = useAuth();
 
   return (
-    <div className={cn("shrink-0 border-t border-sidebar-border", compact ? "p-2" : "p-3")}>
-      {!compact && (
-        <div className="mb-2 flex items-center justify-between rounded-lg border border-white/[0.07] bg-white/[0.035] px-3 py-2 text-[11px]">
-          <span className="flex items-center gap-2 text-sidebar-foreground/55">
-            <span className="h-1.5 w-1.5 rounded-full bg-success shadow-[0_0_8px_rgba(199,243,75,.55)]" />
-            {APP_ENVIRONMENT}
-          </span>
-          <span className="font-medium tabular-nums text-sidebar-foreground/75">v{APP_VERSION}</span>
-        </div>
-      )}
-      <div className={cn("flex items-center rounded-lg", compact ? "justify-center" : "gap-2 px-2 py-1")}>
+    <div className="shrink-0 px-3 pb-3 pt-2">
+      <div className={cn("flex items-center", compact ? "justify-center" : "gap-2 pl-3")}>
         {!compact && (
-          <div className="min-w-0 flex-1">
-            <p className="truncate text-xs font-medium text-sidebar-foreground/85">Administrador</p>
-            <p className="truncate text-[10px] text-sidebar-foreground/40" title={session?.user.email ?? undefined}>
-              {session?.user.email}
-            </p>
+          <div className="min-w-0 flex-1" title={session?.user.email ?? undefined}>
+            <p className="truncate text-sm font-medium text-foreground">{adminUser?.display_name || session?.user.email || "Administrador"}</p>
+            <p className="truncate text-xs text-muted-foreground">{adminUser ? ROLE_LABEL[adminUser.role] ?? "Administrador" : "Administrador"}</p>
           </div>
         )}
         <Button
@@ -114,11 +89,12 @@ function SidebarFooter({ compact = false }: { compact?: boolean }) {
           onClick={() => void signOut()}
           title="Sair"
           aria-label="Sair"
-          className="h-8 w-8 shrink-0 text-sidebar-foreground/55 hover:bg-white/10 hover:text-white"
+          className="shrink-0 text-muted-foreground"
         >
           <LogOut className="h-4 w-4" />
         </Button>
       </div>
+      {!compact && <p className="mt-2 pl-3 text-xs tabular-nums text-muted-foreground">Versão {APP_VERSION} ({APP_ENVIRONMENT})</p>}
     </div>
   );
 }
@@ -126,15 +102,11 @@ function SidebarFooter({ compact = false }: { compact?: boolean }) {
 export function AppShell() {
   const queryClient = useQueryClient();
   const activeFetches = useIsFetching();
-  const [collapsed, setCollapsed] = useState(false);
+  const [collapsed, setCollapsed] = useState(() => localStorage.getItem("ptm-admin-sidebar") === "collapsed");
   const [mobileOpen, setMobileOpen] = useState(false);
   const [commandOpen, setCommandOpen] = useState(false);
   const [compact, setCompact] = useState(() => localStorage.getItem("ptm-admin-density") === "compact");
   const location = useLocation();
-  const currentItem = useMemo(
-    () => allNavItems.find((item) => item.to === location.pathname) ?? allNavItems[0],
-    [location.pathname],
-  );
   const pageUpdatedAt = useMemo(() => {
     const timestamps = queryClient.getQueryCache().getAll()
       .filter((query) => query.getObserversCount() > 0 && query.state.dataUpdatedAt > 0)
@@ -146,6 +118,10 @@ export function AppShell() {
     localStorage.setItem("ptm-admin-density", compact ? "compact" : "comfortable");
   }, [compact]);
 
+  useEffect(() => {
+    localStorage.setItem("ptm-admin-sidebar", collapsed ? "collapsed" : "expanded");
+  }, [collapsed]);
+
   const toggleCompact = useCallback(() => setCompact((value) => !value), []);
   const refreshActiveData = useCallback(() => {
     void queryClient.invalidateQueries({ type: "active" });
@@ -153,13 +129,8 @@ export function AppShell() {
 
   return (
     <div className="flex h-screen overflow-hidden bg-background text-foreground" data-density={compact ? "compact" : "comfortable"}>
-      <aside
-        className={cn(
-          "hidden h-screen shrink-0 flex-col border-r border-sidebar-border bg-sidebar text-sidebar-foreground transition-[width] duration-200 md:flex",
-          collapsed ? "w-[76px]" : "w-[248px]",
-        )}
-      >
-        <div className={cn("flex h-16 shrink-0 items-center border-b border-sidebar-border", collapsed ? "justify-center px-2" : "px-4")}>
+      <aside className={cn("hidden h-screen shrink-0 flex-col bg-sidebar md:flex", collapsed ? "w-[68px]" : "w-[240px]")}>
+        <div className={cn("flex h-14 shrink-0 items-center", collapsed ? "justify-center px-2" : "px-5")}>
           <Brand compact={collapsed} />
         </div>
         <SidebarNav compact={collapsed} />
@@ -167,17 +138,17 @@ export function AppShell() {
       </aside>
 
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="z-30 flex h-16 shrink-0 items-center justify-between border-b border-border/80 bg-card/95 px-4 backdrop-blur-sm sm:px-6 lg:px-8">
-          <div className="flex min-w-0 items-center gap-3">
+        <header className="z-30 flex h-14 shrink-0 items-center justify-between gap-3 px-4 md:pl-0 md:pr-5">
+          <div className="flex min-w-0 flex-1 items-center gap-2">
             <Sheet open={mobileOpen} onOpenChange={setMobileOpen}>
               <SheetTrigger asChild>
-                <Button variant="outline" size="icon" className="md:hidden" aria-label="Abrir menu">
+                <Button variant="outline" size="icon" className="shrink-0 md:hidden" aria-label="Abrir menu">
                   <Menu className="h-4 w-4" />
                 </Button>
               </SheetTrigger>
-              <SheetContent side="left" className="flex w-[286px] flex-col border-sidebar-border bg-sidebar p-0 text-sidebar-foreground">
+              <SheetContent side="left" className="flex w-[286px] flex-col bg-sidebar p-0 text-sidebar-foreground">
                 <SheetTitle className="sr-only">Menu principal</SheetTitle>
-                <div className="flex h-16 shrink-0 items-center border-b border-sidebar-border px-4">
+                <div className="flex h-14 shrink-0 items-center px-5">
                   <Brand />
                 </div>
                 <SidebarNav onNavigate={() => setMobileOpen(false)} />
@@ -188,7 +159,7 @@ export function AppShell() {
             <Button
               variant="ghost"
               size="icon"
-              className="hidden text-muted-foreground md:inline-flex"
+              className="hidden shrink-0 text-muted-foreground hover:bg-foreground/[0.06] md:inline-flex"
               onClick={() => setCollapsed((value) => !value)}
               aria-label={collapsed ? "Expandir menu" : "Recolher menu"}
               title={collapsed ? "Expandir menu" : "Recolher menu"}
@@ -196,35 +167,26 @@ export function AppShell() {
               {collapsed ? <PanelLeftOpen className="h-4 w-4" /> : <PanelLeftClose className="h-4 w-4" />}
             </Button>
 
-            <div className="min-w-0">
-              <div className="flex items-center gap-2 text-[11px] font-medium text-muted-foreground">
-                <span>PTM Admin</span>
-                <span className="text-border">/</span>
-                <span className="truncate">{currentItem.label}</span>
-              </div>
-              <p className="truncate text-sm font-semibold text-foreground">{currentItem.description}</p>
-            </div>
+            <button
+              type="button"
+              onClick={() => setCommandOpen(true)}
+              aria-label="Abrir busca e comandos"
+              className="flex h-9 w-full max-w-sm cursor-pointer items-center gap-2 rounded-md border border-input bg-card px-3 text-sm text-muted-foreground transition-colors hover:border-primary/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              <Search className="h-4 w-4 shrink-0" />
+              <span className="min-w-0 flex-1 truncate text-left">Buscar tela ou comando</span>
+              <kbd className="hidden font-sans text-xs sm:inline">Ctrl K</kbd>
+            </button>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex shrink-0 items-center gap-3">
+            <UpdatedAt value={pageUpdatedAt} loading={activeFetches > 0} className="hidden lg:inline-flex" />
             <SystemHealthPopover />
-            <UpdatedAt value={pageUpdatedAt} loading={activeFetches > 0} className="hidden xl:inline-flex" />
-            <Button variant="outline" size="sm" className="gap-2 px-2 sm:px-3" onClick={() => setCommandOpen(true)} aria-label="Abrir busca e comandos">
-              <Search className="h-4 w-4" />
-              <span className="hidden lg:inline">Buscar</span>
-              <kbd className="hidden rounded border border-border bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground xl:inline">Ctrl K</kbd>
-            </Button>
-            <div className="hidden h-8 items-center gap-2 rounded-full border border-border bg-background px-3 text-xs text-muted-foreground sm:flex">
-              <ShieldCheck className="h-3.5 w-3.5 text-success-foreground" />
-              <span>{APP_ENVIRONMENT}</span>
-              <span className="text-border">•</span>
-              <span className="tabular-nums">v{APP_VERSION}</span>
-            </div>
           </div>
         </header>
 
-        <main className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
-          <div className="mx-auto w-full max-w-[1600px] px-4 py-5 sm:px-6 sm:py-6 lg:px-8 lg:py-7">
+        <main className="min-h-0 flex-1 overflow-y-auto overscroll-contain border-border bg-card md:rounded-tl-2xl md:border-l md:border-t">
+          <div className="mx-auto w-full max-w-[1480px] px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
             <Outlet />
           </div>
         </main>

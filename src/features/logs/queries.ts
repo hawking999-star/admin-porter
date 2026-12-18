@@ -20,8 +20,11 @@ export type LogEntry = {
 };
 
 export type LogFilters = {
-  page: number;
   pageSize: number;
+  /** Quantas linhas de cada fonte as páginas anteriores já mostraram. */
+  cursor?: LogCursor;
+  /** Momento em que a lista foi aberta. */
+  until?: string;
   search?: string;
   category?: LogCategory | "all";
   level?: LogLevel | "all";
@@ -33,6 +36,7 @@ export type LogFilters = {
 export type LogPage = {
   rows: LogEntry[];
   total: number;
+  next: LogCursor;
 };
 
 export const LOG_CATEGORIES: { value: LogCategory | "all"; label: string }[] = [
@@ -110,18 +114,18 @@ export function fmtLogRelative(iso: string): string {
   return `há ${d}d`;
 }
 
-const SESSION_PT: Record<string, { t: string; lvl: LogLevel }> = {
-  active: { t: "iniciou uma sessão", lvl: "info" },
-  ended: { t: "encerrou a sessão", lvl: "info" },
-  expired: { t: "teve a sessão expirada", lvl: "warning" },
-  revoked: { t: "teve a sessão revogada", lvl: "warning" },
-};
-
 const EVENT_PT: Record<string, string> = {
+  "admin_operator_playlists_cleared": "Playlists do operador limpas pelo painel",
+  "call.admin_forced_end": "Atendimento destravado pelo painel",
   "call.started": "Atendimento iniciado",
   "call.ended": "Atendimento encerrado",
   "session.started": "Sessão iniciada",
   "session.ended": "Sessão encerrada",
+  "session.revoked": "Sessão encerrada à força",
+  "playlist_changed": "Playlist alterada",
+  "playlist_share_code_generated": "Código de compartilhamento gerado",
+  "playlist_share_redeemed": "Playlist compartilhada recebida",
+  "superadmin_playlist_copied": "Playlist copiada por superadministrador",
   "playlist.submitted": "Playlist enviada",
   "playlist.approved": "Playlist aprovada",
   "playlist.rejected": "Playlist rejeitada",
@@ -130,14 +134,33 @@ const EVENT_PT: Record<string, string> = {
 };
 
 const REASON_PT: Record<string, string> = {
+  admin_audio_catalog_refresh: "Atualização do catálogo de áudio",
+  admin_stuck_call_recovery: "Atendimento destravado pelo painel",
   app_return: "Retorno pelo app",
   blocked: "Bloqueio operacional",
+  call_finished: "Atendimento encerrado",
+  call_started: "Atendimento iniciado",
+  challenge_abandoned: "Desafio abandonado",
+  challenge_block_finished: "Fim do bloqueio de desafio",
+  challenge_expired: "Desafio não respondido a tempo",
+  challenge_idle_return: "Voltou da ociosidade",
+  challenge_incorrect: "Resposta errada no desafio",
+  challenge_outside_shift: "Fora do turno",
+  challenge_state_synced: "Estado do desafio sincronizado",
+  cleanup_test: "Limpeza de teste",
+  diagnostic_probe_complete: "Diagnóstico concluído",
   duplicate_session: "Sessão duplicada",
   expired: "Sessão expirada",
   idle_timeout: "Tempo ocioso excedido",
   logout: "Logout",
   manual: "Ação manual",
+  operator_logout: "Saída pelo app",
   outside_shift: "Fora do turno",
+  outside_shift_reconciled: "Fora do turno",
+  reconcile: "Sincronização com o app",
+  session_expired: "Sessão vencida",
+  session_start: "Entrada no app",
+  superseded_by_new_login: "Novo login em outro computador",
   replaced_by_new_session: "Substituída por nova sessão",
   takeover: "Sessão assumida em outro dispositivo",
   timeout: "Tempo limite excedido",
@@ -145,8 +168,11 @@ const REASON_PT: Record<string, string> = {
 
 const SOURCE_PT: Record<string, string> = {
   admin: "Painel administrativo",
+  admin_panel: "Painel administrativo",
   app: "App do operador",
-  backend: "Backend",
+  backend: "Servidor",
+  challenge_backend: "Desafios",
+  microsip: "Telefone (MicroSIP)",
   reconcile: "Reconciliação automática",
   system: "Sistema",
   worker: "Worker de importação",
@@ -172,195 +198,269 @@ function sourceLabel(value: string | null | undefined): string | null {
   return labelFromRegistry(value, SOURCE_PT) ?? "Origem operacional";
 }
 
-/* -------------------------------- Query ---------------------------------- */
+/* -------------------------------- Query ---------------------------------- *
+ * Cada fonte é lida em ordem do mais novo para o mais antigo. A posição guarda
+ * quantas linhas de cada fonte já apareceram, então juntar as listas não pula
+ * nem repete registros, qualquer que seja a página.
+ * ------------------------------------------------------------------------- */
+
+type SourceKey = "status" | "session_start" | "session_end" | "session_expired" | "import" | "event";
+export type LogCursor = Partial<Record<SourceKey, number>>;
+
+type LogSource = {
+  key: SourceKey;
+  category: LogCategory;
+  table: string;
+  column: string;
+  select: string;
+  /** Tabela onde ficam os nomes do Operador, para o filtro por pessoa. */
+  operatorTable: string;
+  /** Restringe ao nível; devolve null quando a fonte nunca gera aquele nível. */
+  level: (query: any, level: LogLevel) => any | null;
+  base?: (query: any) => any;
+  /** Colunas com códigos internos e suas traduções, para buscar em português. */
+  codes: Array<[column: string, registry: Record<string, string>]>;
+  text?: string[];
+  map: (row: any) => LogEntry;
+};
+
+const operator = "operators!inner(display_name, registered_name)";
+const who = (row: any) => nameCap(row.operators?.registered_name ?? row.operators?.display_name);
+const reasonDetail = (code: string | null | undefined) => (code ? `Motivo: ${reasonLabel(code)}` : null);
+const WARNING_EVENTS = ["call.admin_forced_end", "session.revoked"];
+
+const IMPORT_STATUS_PT: Record<string, string> = {
+  queued: "Importação na fila",
+  running: "Importação em andamento",
+  done: "Importação concluída",
+  partial: "Importação parcial",
+  error: "Falha na importação",
+};
+
+const SOURCES: LogSource[] = [
+  {
+    key: "status",
+    category: "status",
+    table: "operator_status_history",
+    column: "occurred_at",
+    select: `id, from_status, to_status, reason_code, source, occurred_at, ${operator}`,
+    operatorTable: "operators",
+    level: (query, level) =>
+      level === "error" ? null : level === "warning" ? query.eq("to_status", "blocked") : query.neq("to_status", "blocked"),
+    codes: [["to_status", OP_STATUS_PT], ["reason_code", REASON_PT], ["source", SOURCE_PT]],
+    map: (row) => ({
+      id: `st-${row.id}`,
+      category: "status",
+      level: row.to_status === "blocked" ? "warning" : "info",
+      occurred_at: row.occurred_at,
+      actor: who(row),
+      title: row.from_status
+        ? `${who(row)}: ${statusPT(row.from_status)} → ${statusPT(row.to_status)}`
+        : `${who(row)} ficou ${statusPT(row.to_status)}`,
+      detail: [reasonDetail(row.reason_code), row.source ? `Origem: ${sourceLabel(row.source)}` : null].filter(Boolean).join(" · ") || null,
+    }),
+  },
+  {
+    key: "session_start",
+    category: "sessao",
+    table: "operator_sessions",
+    column: "started_at",
+    select: `id, started_at, app_version, ${operator}`,
+    operatorTable: "operators",
+    level: (query, level) => (level === "info" ? query : null),
+    codes: [],
+    text: ["app_version"],
+    map: (row) => ({
+      id: `se-${row.id}`,
+      category: "sessao",
+      level: "info",
+      occurred_at: row.started_at,
+      actor: who(row),
+      title: `${who(row)} entrou no app`,
+      detail: row.app_version ? `App v${row.app_version}` : null,
+    }),
+  },
+  {
+    key: "session_end",
+    category: "sessao",
+    table: "operator_sessions",
+    column: "ended_at",
+    select: `id, status, ended_at, end_reason, ${operator}`,
+    operatorTable: "operators",
+    base: (query) => query.not("ended_at", "is", null),
+    level: (query, level) =>
+      level === "error" ? null : level === "warning" ? query.neq("status", "ended") : query.eq("status", "ended"),
+    codes: [["end_reason", REASON_PT]],
+    map: (row) => ({
+      id: `sf-${row.id}`,
+      category: "sessao",
+      level: row.status === "ended" ? "info" : "warning",
+      occurred_at: row.ended_at,
+      actor: who(row),
+      title: row.status === "ended" ? `${who(row)} saiu do app` : `${who(row)} teve a sessão encerrada`,
+      detail: reasonDetail(row.end_reason),
+    }),
+  },
+  {
+    key: "session_expired",
+    category: "sessao",
+    table: "operator_sessions",
+    column: "expires_at",
+    select: `id, expires_at, last_heartbeat_at, ${operator}`,
+    operatorTable: "operators",
+    base: (query) => query.eq("status", "expired").is("ended_at", null),
+    level: (query, level) => (level === "warning" ? query : null),
+    codes: [["status", { expired: "sessão vencida sem saída expirada" }]],
+    map: (row) => ({
+      id: `sx-${row.id}`,
+      category: "sessao",
+      level: "warning",
+      occurred_at: row.expires_at,
+      actor: who(row),
+      title: `A sessão de ${who(row)} venceu sem saída`,
+      detail: row.last_heartbeat_at ? `Último sinal do app em ${fmtLogDate(row.last_heartbeat_at)}` : null,
+    }),
+  },
+  {
+    key: "import",
+    category: "importacao",
+    table: "download_jobs",
+    column: "created_at",
+    select: "id, status, total, completed, failed, error_message, error_code, created_at, finished_at, playlists!inner(name, operators!inner(display_name, registered_name))",
+    operatorTable: "playlists.operators",
+    level: (query, level) =>
+      level === "error" ? query.eq("status", "error")
+        : level === "warning" ? query.eq("status", "partial")
+          : query.not("status", "in", "(error,partial)"),
+    codes: [["status", IMPORT_STATUS_PT]],
+    text: ["error_message", "error_code"],
+    map: (row) => {
+      const progress = row.total != null ? `${row.completed ?? 0} de ${row.total} faixas${row.failed ? `, ${row.failed} com falha` : ""}` : null;
+      return {
+        id: `jb-${row.id}`,
+        category: "importacao",
+        level: row.status === "error" ? "error" : row.status === "partial" ? "warning" : "info",
+        occurred_at: row.created_at,
+        actor: row.playlists?.operators ? who(row.playlists) : null,
+        title: `${IMPORT_STATUS_PT[row.status] ?? "Importação"}: ${row.playlists?.name ?? "playlist"}`,
+        detail: [row.error_message, progress].filter(Boolean).join(" · ") || null,
+      };
+    },
+  },
+  {
+    key: "event",
+    category: "evento",
+    table: "operational_events",
+    column: "occurred_at",
+    select: `id, event_type, occurred_at, ${operator}`,
+    operatorTable: "operators",
+    level: (query, level) =>
+      level === "error" ? null
+        : level === "warning" ? query.in("event_type", WARNING_EVENTS)
+          : query.not("event_type", "in", `(${WARNING_EVENTS.join(",")})`),
+    codes: [["event_type", EVENT_PT]],
+    map: (row) => ({
+      id: `ev-${row.id}`,
+      category: "evento",
+      level: WARNING_EVENTS.includes(row.event_type) ? "warning" : "info",
+      occurred_at: row.occurred_at,
+      actor: who(row),
+      title: eventLabel(row.event_type),
+      detail: who(row),
+    }),
+  },
+];
+
+const fold = (value: string) => value.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
 
 function cleanTerm(value: string | undefined) {
-  return value?.trim().replace(/[%,()]/g, "") ?? "";
+  return value?.trim().replace(/[%,()"\\]/g, "") ?? "";
 }
 
-function sourceRange(page: number, pageSize: number, sourceCount: number, singleSource: boolean) {
-  const size = singleSource ? pageSize : Math.max(1, Math.ceil(pageSize / sourceCount));
-  const from = Math.max(0, page - 1) * size;
-  return { from, to: from + size - 1 };
+function applyFilters(source: LogSource, query: any, filters: LogFilters): any | null {
+  let next = source.base ? source.base(query) : query;
+
+  if (filters.level && filters.level !== "all") {
+    next = source.level(next, filters.level);
+    if (!next) return null;
+  }
+  if (filters.dateFrom) next = next.gte(source.column, new Date(`${filters.dateFrom}T00:00:00`).toISOString());
+  if (filters.dateTo) next = next.lte(source.column, new Date(`${filters.dateTo}T23:59:59.999`).toISOString());
+  // Fixa o topo da lista: registros novos não deslocam as páginas já abertas.
+  if (filters.until) next = next.lte(source.column, filters.until);
+
+  const actor = cleanTerm(filters.actor);
+  if (actor) {
+    next = next.or(`display_name.ilike.%${actor}%,registered_name.ilike.%${actor}%`, { referencedTable: source.operatorTable });
+  }
+
+  const term = cleanTerm(filters.search);
+  if (term) {
+    const conditions = (source.text ?? []).map((column) => `${column}.ilike.%${term}%`);
+    for (const [column, registry] of source.codes) {
+      const codes = Object.keys(registry).filter((code) => fold(registry[code]).includes(fold(term)) || code.includes(term.toLowerCase()));
+      if (codes.length) conditions.push(`${column}.in.(${codes.map((code) => `"${code}"`).join(",")})`);
+    }
+    if (!conditions.length) return null;
+    next = next.or(conditions.join(","));
+  }
+  return next;
 }
 
-function applyDateRange(query: any, column: string, filters: LogFilters) {
-  let q = query;
-  if (filters.dateFrom) q = q.gte(column, new Date(`${filters.dateFrom}T00:00:00`).toISOString());
-  if (filters.dateTo) q = q.lte(column, new Date(`${filters.dateTo}T23:59:59`).toISOString());
-  return q;
+function selectedSources(category: LogFilters["category"]) {
+  return SOURCES.filter((source) => !category || category === "all" || source.category === category);
 }
 
-function actorMatches(entry: LogEntry, actor: string) {
-  if (!actor) return true;
-  return (entry.actor ?? "").toLowerCase().includes(actor.toLowerCase());
-}
-
-function levelMatches(entry: LogEntry, level: LogLevel | "all" | undefined) {
-  return !level || level === "all" || entry.level === level;
-}
-
-function textMatches(entry: LogEntry, term: string) {
-  if (!term) return true;
-  const haystack = [entry.title, entry.detail, entry.actor, categoryLabel(entry.category), entry.level]
-    .filter(Boolean)
-    .join(" ")
-    .toLowerCase();
-  return haystack.includes(term.toLowerCase());
+/** Junta listas já ordenadas e diz de onde a próxima página deve continuar. */
+export function mergeLogPages(
+  lists: Array<{ key: SourceKey; rows: LogEntry[] }>,
+  cursor: LogCursor,
+  pageSize: number,
+): { rows: LogEntry[]; next: LogCursor } {
+  const merged = lists
+    .flatMap((list) => list.rows.map((row) => ({ key: list.key, row, time: Date.parse(row.occurred_at) })))
+    .sort((a, b) => b.time - a.time)
+    .slice(0, pageSize);
+  const next = { ...cursor };
+  for (const item of merged) next[item.key] = (next[item.key] ?? 0) + 1;
+  return { rows: merged.map((item) => item.row), next };
 }
 
 export async function fetchLogs(filters: LogFilters): Promise<LogPage> {
-  const selectedSources =
-    filters.category && filters.category !== "all"
-      ? [filters.category]
-      : (["status", "sessao", "importacao", "evento"] as LogCategory[]);
-  const singleSource = selectedSources.length === 1;
-  const range = sourceRange(filters.page, filters.pageSize, selectedSources.length, singleSource);
-  const term = cleanTerm(filters.search);
+  const cursor = filters.cursor ?? {};
+  const results = await Promise.all(
+    selectedSources(filters.category).map(async (source) => {
+      const query = applyFilters(source, supabase.from(source.table).select(source.select, { count: "exact" }), filters);
+      if (!query) return { key: source.key, rows: [] as LogEntry[], count: 0 };
+      const from = cursor[source.key] ?? 0;
+      const { data, error, count } = await query
+        .order(source.column, { ascending: false })
+        .order("id", { ascending: false })
+        .range(from, from + filters.pageSize - 1);
+      // PGRST103: esta fonte já foi lida até o fim.
+      if (error && error.code !== "PGRST103") throw error;
+      return { key: source.key, rows: ((data ?? []) as any[]).map(source.map), count: count ?? from };
+    }),
+  );
 
-  const requests = {
-    status: selectedSources.includes("status")
-      ? applyDateRange(
-          supabase
-            .from("operator_status_history")
-            .select("id, from_status, to_status, reason_code, source, occurred_at, operators(display_name)", { count: "exact" })
-            .order("occurred_at", { ascending: false }),
-          "occurred_at",
-          filters,
-        )
-          .or(term ? `from_status.ilike.%${term}%,to_status.ilike.%${term}%,reason_code.ilike.%${term}%,source.ilike.%${term}%` : "id.not.is.null")
-          .range(range.from, range.to)
-      : Promise.resolve({ data: [], error: null, count: 0 }),
-    sessao: selectedSources.includes("sessao")
-      ? applyDateRange(
-          supabase
-            .from("operator_sessions")
-            .select("id, status, started_at, ended_at, end_reason, operators(display_name)", { count: "exact" })
-            .order("started_at", { ascending: false }),
-          "started_at",
-          filters,
-        )
-          .or(term ? `status.ilike.%${term}%,end_reason.ilike.%${term}%` : "id.not.is.null")
-          .range(range.from, range.to)
-      : Promise.resolve({ data: [], error: null, count: 0 }),
-    importacao: selectedSources.includes("importacao")
-      ? applyDateRange(
-          supabase
-            .from("download_jobs")
-            .select(
-              "id, status, total, completed, failed, error_message, error_code, created_at, started_at, finished_at, last_error_at, playlists(name)",
-              { count: "exact" },
-            )
-            .order("created_at", { ascending: false }),
-          "created_at",
-          filters,
-        )
-          .or(term ? `status.ilike.%${term}%,error_message.ilike.%${term}%,error_code.ilike.%${term}%` : "id.not.is.null")
-          .range(range.from, range.to)
-      : Promise.resolve({ data: [], error: null, count: 0 }),
-    evento: selectedSources.includes("evento")
-      ? applyDateRange(
-          supabase
-            .from("operational_events")
-            .select("id, event_type, occurred_at, operators(display_name)", { count: "exact" })
-            .order("occurred_at", { ascending: false }),
-          "occurred_at",
-          filters,
-        )
-          .or(term ? `event_type.ilike.%${term}%` : "id.not.is.null")
-          .range(range.from, range.to)
-      : Promise.resolve({ data: [], error: null, count: 0 }),
+  const { rows, next } = mergeLogPages(results, cursor, filters.pageSize);
+  return { rows, next, total: results.reduce((total, result) => total + result.count, 0) };
+}
+
+/** Totais reais por nível, com os demais filtros aplicados. */
+export async function countLogLevels(filters: LogFilters): Promise<Record<LogLevel, number>> {
+  const count = async (level: LogLevel) => {
+    const counts = await Promise.all(
+      selectedSources(filters.category).map(async (source) => {
+        const query = applyFilters(source, supabase.from(source.table).select(source.select, { count: "exact", head: true }), { ...filters, level });
+        if (!query) return 0;
+        const { error, count: total } = await query;
+        if (error) throw error;
+        return total ?? 0;
+      }),
+    );
+    return counts.reduce((sum, value) => sum + value, 0);
   };
-
-  const [statuses, sessions, jobs, events] = await Promise.all([
-    requests.status,
-    requests.sessao,
-    requests.importacao,
-    requests.evento,
-  ]);
-
-  const error = statuses.error ?? sessions.error ?? jobs.error ?? events.error;
-  if (error) throw error;
-
-  const out: LogEntry[] = [];
-
-  for (const s of statuses.data ?? []) {
-    const who = nameCap((s as any).operators?.display_name);
-    out.push({
-      id: `st-${s.id}`,
-      category: "status",
-      level: s.to_status === "blocked" ? "warning" : "info",
-      occurred_at: s.occurred_at,
-      actor: who,
-      title: `${who}: ${statusPT(s.from_status)} → ${statusPT(s.to_status)}`,
-      detail: reasonLabel(s.reason_code)
-        ? `Motivo: ${reasonLabel(s.reason_code)}`
-        : sourceLabel(s.source)
-          ? `Origem: ${sourceLabel(s.source)}`
-          : null,
-    });
-  }
-
-  for (const s of sessions.data ?? []) {
-    const who = nameCap((s as any).operators?.display_name);
-    const m = SESSION_PT[s.status] ?? { t: "atualizou a sessão", lvl: "info" as LogLevel };
-    const when = s.status === "active" ? s.started_at : s.ended_at ?? s.started_at;
-    out.push({
-      id: `se-${s.id}`,
-      category: "sessao",
-      level: m.lvl,
-      occurred_at: when,
-      actor: who,
-      title: `${who} ${m.t}`,
-      detail: reasonLabel(s.end_reason) ? `Motivo: ${reasonLabel(s.end_reason)}` : null,
-    });
-  }
-
-  for (const j of jobs.data ?? []) {
-    const name = (j as any).playlists?.name ?? "playlist";
-    let level: LogLevel = "info";
-    let title = `Importação concluída: ${name}`;
-    if (j.status === "error") {
-      level = "error";
-      title = `Falha na importação: ${name}`;
-    } else if (j.status === "partial") {
-      level = "warning";
-      title = `Importação parcial: ${name}`;
-    } else if (j.status === "running" || j.status === "queued") {
-      title = `Importação em andamento: ${name}`;
-    }
-    const when = j.finished_at ?? j.last_error_at ?? j.started_at ?? j.created_at;
-    const detail =
-      j.error_message ??
-      (j.total != null
-        ? `${j.completed ?? 0}/${j.total} faixas${j.failed ? `, ${j.failed} falhas` : ""}`
-        : null);
-    out.push({ id: `jb-${j.id}`, category: "importacao", level, occurred_at: when, actor: null, title, detail });
-  }
-
-  for (const e of events.data ?? []) {
-    const display = (e as any).operators?.display_name;
-    out.push({
-      id: `ev-${e.id}`,
-      category: "evento",
-      level: "info",
-      occurred_at: e.occurred_at,
-      actor: display ? nameCap(display) : null,
-      title: eventLabel(e.event_type),
-      detail: null,
-    });
-  }
-
-  const rows = out
-    .filter((x) => !!x.occurred_at)
-    .filter((x) => levelMatches(x, filters.level))
-    .filter((x) => textMatches(x, term))
-    .filter((x) => actorMatches(x, cleanTerm(filters.actor)))
-    .sort((a, b) => new Date(b.occurred_at).getTime() - new Date(a.occurred_at).getTime())
-    .slice(0, filters.pageSize);
-
-  return {
-    rows,
-    total: (statuses.count ?? 0) + (sessions.count ?? 0) + (jobs.count ?? 0) + (events.count ?? 0),
-  };
+  const [info, warning, error] = await Promise.all([count("info"), count("warning"), count("error")]);
+  return { info, warning, error };
 }

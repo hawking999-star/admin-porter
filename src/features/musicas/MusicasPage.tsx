@@ -1,3 +1,4 @@
+import { errorMessage } from "@/lib/errors";
 import { useEffect, useMemo, useState } from "react";
 import { useMusicMutations } from "./useMusicMutations";
 import { LibraryStatCards, RequestFilterBar, RequestStatCards } from "./RequestsToolbar";
@@ -423,7 +424,7 @@ export function MusicasPage() {
         description="Central de aprovação das playlists enviadas pelos operadores."
         action={
           <>
-            {activeArea === "requests" && <ExportCsvButton filename="playlists-filtradas" rows={playlists} columns={PLAYLIST_EXPORT_COLUMNS} />}
+            {activeArea === "requests" && <ExportCsvButton filename="playlists-filtradas" rows={playlists} columns={PLAYLIST_EXPORT_COLUMNS} fetchPage={(page, pageSize) => listPlaylists({ page, pageSize, search: debouncedSearch, operatorId: operatorRequestFilter, status: statusFilter, type: typeFilter, platform: platformFilter, startAt: requestPeriodRange.startAt, endAt: requestPeriodRange.endAt })} />}
             <Button
               variant="outline"
               size="sm"
@@ -500,7 +501,7 @@ export function MusicasPage() {
         <Card className="shadow-sm">
           <ErrorState
             title="Não foi possível carregar as solicitações."
-            description={(error as Error)?.message}
+            description={errorMessage(error)}
             action={<RetryButton onClick={() => refetch()} disabled={isFetching} />}
           />
         </Card>

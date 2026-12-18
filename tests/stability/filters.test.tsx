@@ -24,6 +24,7 @@ vi.mock("@/features/condominios/queries", async (original) => ({
 }));
 vi.mock("@/features/logs/queries", async (original) => ({
   ...await original<object>(), fetchLogs: mock.logs,
+  countLogLevels: async () => ({ info: 0, warning: 0, error: 0 }),
 }));
 
 let host: HTMLDivElement;
@@ -32,7 +33,7 @@ let client: QueryClient;
 function LocationProbe() { return <output>{useLocation().search}</output>; }
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  for (const fetch of [mock.audit, mock.units, mock.logs]) fetch.mockReset().mockResolvedValue({ rows: [], total: 100 });
+  for (const fetch of [mock.audit, mock.units, mock.logs]) fetch.mockReset().mockResolvedValue({ rows: [], total: 100, next: { event: 25 } });
   mock.export.mockReset(); mock.success.mockClear(); mock.warning.mockClear(); mock.error.mockClear();
   host = document.createElement("div"); document.body.append(host); root = createRoot(host);
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -52,18 +53,18 @@ async function mount(page: React.ReactNode, search: string) {
 function button(label: string) { return [...host.querySelectorAll("button")].find((b) => b.textContent?.trim() === label)!; }
 
 it.each([
-  ["Auditoria", <AuditoriaPage />, "?q=teste&action=update&area=unit&admin=someone&from=2026-09-01&to=2026-09-22&keep=yes", mock.audit],
-  ["Condomínios", <CondominiosPage />, "?q=teste&active=inactive&keep=yes", mock.units],
-  ["Logs", <LogsPage />, "?q=teste&actor=Ana&category=evento&level=error&from=2026-09-01&to=2026-09-22&keep=yes", mock.logs],
-])("%s limpa todos os filtros, preserva parâmetros alheios e volta à primeira página", async (_, page, search, fetch) => {
+  ["Auditoria", <AuditoriaPage />, "?q=teste&action=update&area=unit&admin=someone&from=2026-09-01&to=2026-09-22&keep=yes", mock.audit, ({ page }: any) => page],
+  ["Condomínios", <CondominiosPage />, "?q=teste&active=inactive&keep=yes", mock.units, ({ page }: any) => page],
+  ["Logs", <LogsPage />, "?q=teste&actor=Ana&category=evento&level=error&from=2026-09-01&to=2026-09-22&keep=yes", mock.logs, ({ cursor }: any) => (cursor.event ? 2 : 1)],
+])("%s limpa todos os filtros, preserva parâmetros alheios e volta à primeira página", async (_, page, search, fetch, pageOf) => {
   await mount(page, search);
   await act(async () => button("Próxima").click());
   await settle();
-  expect(fetch.mock.lastCall?.[0].page).toBe(2);
+  expect(pageOf(fetch.mock.lastCall?.[0])).toBe(2);
   await act(async () => button("Limpar filtros").click());
   await settle();
   expect(host.querySelector("output")?.textContent).toBe("?keep=yes");
-  expect(fetch.mock.lastCall?.[0].page).toBe(1);
+  expect(pageOf(fetch.mock.lastCall?.[0])).toBe(1);
   expect(fetch.mock.lastCall?.[0].search).toBe("");
 });
 

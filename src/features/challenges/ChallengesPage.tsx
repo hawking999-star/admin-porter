@@ -16,25 +16,21 @@ import { useDebounce } from "@/hooks/useDebounce";
 import { useUrlFilterState } from "@/hooks/useUrlFilterState";
 import { listUnitOptions, unitLabel } from "@/features/usuarios/queries";
 import { CHALLENGE_KINDS, CHALLENGE_STATUSES, DEFAULT_CHALLENGE_RULES, type Challenge, type ChallengeActiveWindow, type ChallengeInput, type ChallengeRules, bulkUpdateChallenges, challengeKindLabel, challengeStatusBadge, countChallengeStats, getChallengeRules, listChallenges, saveChallengeRules, setChallengeStatus, upsertChallenge } from "./queries";
+import { errorMessage } from "@/lib/errors";
 import { ChallengeBulkUnitDialog } from "./ChallengeBulkUnitDialog";
+import { ChallengeDeliveryPanel } from "./ChallengeDeliveryPanel";
 import { ChallengeImportDialog } from "./ChallengeImportDialog";
 import type { CsvColumn } from "@/lib/csv";
 
 const PAGE_SIZE = 12;
 type UnitOption = { id: string; name: string; city: string | null; state: string | null; code: string | null };
 
-function errorMessage(error: unknown, fallback: string) {
-  if (error instanceof Error) return error.message;
-  if (error && typeof error === "object" && "message" in error && typeof error.message === "string") return error.message;
-  return fallback;
-}
-
 const EMPTY_CHALLENGE: ChallengeInput = { unit_id: null, title: "", prompt: "", alternatives: ["", "", "", ""], correct: "A", status: "draft" };
 const CHALLENGE_HISTORY_TYPES = ["challenge", "challenges"];
 const CHALLENGE_EXPORT_COLUMNS: CsvColumn<Challenge>[] = [
   { header: "titulo", value: (row) => row.title },
   { header: "enunciado", value: (row) => row.prompt },
-  { header: "status", value: (row) => row.status },
+  { header: "status", value: (row) => challengeStatusBadge(row.status).label },
   { header: "tipo", value: (row) => challengeKindLabel(row.kind) },
   { header: "condominio", value: (row) => row.unit_name ?? "Global" },
   { header: "criado_em", value: (row) => row.created_at },
@@ -91,7 +87,7 @@ function ChallengeDialog({ open, onOpenChange, units, challenge, onSaved }: { op
             </Select>
           </div>
 
-          <div className="rounded-lg border border-blue-200 bg-blue-50 p-3 text-xs leading-relaxed text-blue-900 dark:border-blue-900/60 dark:bg-blue-950/30 dark:text-blue-100">
+          <div className="rounded-lg border border-primary/20 bg-accent p-3 text-xs leading-relaxed text-accent-foreground">
             Este cadastro contém somente pergunta, alternativas e resposta correta. Desafios gerais podem aparecer para Operadores de qualquer condomínio; os tempos e bloqueios seguem as regras aplicáveis a cada condomínio.
           </div>
 
@@ -305,7 +301,7 @@ function RulesDialog({ open, onOpenChange, units, onSaved }: { open: boolean; on
       onSaved();
       onOpenChange(false);
     } catch (error) {
-      const message = errorMessage(error, "Não foi possível salvar regras.");
+      const message = error && typeof error === "object" && "message" in error ? String(error.message) : "Não foi possível salvar as regras.";
       if (message.includes("challenge_rules_conflict")) {
         setDraft(null);
         await queryClient.invalidateQueries({ queryKey: ["challenge-rules", unitId] });
@@ -340,7 +336,7 @@ function RulesDialog({ open, onOpenChange, units, onSaved }: { open: boolean; on
             <p className="text-xs text-muted-foreground">
               Ao escolher um condomínio, os valores salvos substituem o padrão global somente para os Operadores daquela unidade.
             </p>
-            <div className="rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-xs leading-relaxed text-blue-900 dark:border-blue-900/60 dark:bg-blue-950/30 dark:text-blue-100">
+            <div className="rounded-lg border border-primary/20 bg-accent px-3 py-2 text-xs leading-relaxed text-accent-foreground">
               {scope === "global"
                 ? "Você está editando o padrão global. Condomínios que possuem regra própria continuarão usando os valores da regra própria. Para testar um condomínio específico, selecione-o acima."
                 : "Você está editando uma regra própria. Estes valores têm prioridade sobre o padrão global para os Operadores deste condomínio."}
@@ -425,7 +421,7 @@ function RulesDialog({ open, onOpenChange, units, onSaved }: { open: boolean; on
             </div>
           </section>
 
-          <div className="rounded-xl border border-blue-200 bg-blue-50 p-3 text-xs leading-relaxed text-blue-900 dark:border-blue-900/60 dark:bg-blue-950/30 dark:text-blue-100">
+          <div className="rounded-xl border border-primary/20 bg-accent p-3 text-xs leading-relaxed text-accent-foreground">
             <strong>Durante ligações:</strong> nenhum desafio novo aparece. Se já houver um desafio aberto, ele é pausado. Após o fim da ligação, o servidor espera 90 segundos antes de reagendar.
           </div>
         </div>
@@ -460,6 +456,7 @@ export function ChallengesPage() {
   const list = useQuery({ queryKey: ["challenges", "list", filters], queryFn: () => listChallenges(filters), placeholderData: keepPreviousData });
   const rows = list.data?.rows ?? [];
   const total = list.data?.total ?? 0;
+  const hasFilters = Boolean(debouncedSearch.trim()) || status !== "all" || kind !== "all" || unit !== "all";
   const selectedCount = selectedIds.length;
   const allPageSelected = rows.length > 0 && rows.every((challenge) => selectedIds.includes(challenge.id));
 
@@ -473,7 +470,7 @@ export function ChallengesPage() {
   const changeStatus = async (id: string, next: "draft" | "active" | "inactive" | "archived") => {
     try {
       await setChallengeStatus(id, next);
-      toast.success("Status atualizado.");
+      toast.success(next === "active" ? "Desafio ativado." : next === "inactive" ? "Desafio inativado." : "Desafio arquivado.");
       refresh();
     } catch (error) {
       toast.error(errorMessage(error, "Não foi possível atualizar o status."));
@@ -521,20 +518,21 @@ export function ChallengesPage() {
   return (
     <div>
       <PageHeader
-        eyebrow="Engajamento"
         title="Desafios"
-        description="Cadastre desafios e defina as janelas, punições e bloqueios que o servidor aplicará aos Operadores."
-        action={<div className="flex flex-wrap gap-2"><ExportCsvButton filename="desafios-filtrados" rows={rows} columns={CHALLENGE_EXPORT_COLUMNS} /><Button variant="outline" onClick={() => setRulesOpen(true)}><Settings2 className="h-4 w-4" /> Regras</Button><Button variant="outline" onClick={() => setImportOpen(true)}><FileSpreadsheet className="h-4 w-4" /> Importar CSV</Button><Button onClick={() => setCreateOpen(true)}><Upload className="h-4 w-4" /> Novo desafio</Button></div>}
+        description="Perguntas que aparecem no app durante o turno. Horários, intervalos e bloqueios ficam em Regras."
+        action={<div className="flex flex-wrap gap-2"><ExportCsvButton filename="desafios-filtrados" rows={rows} columns={CHALLENGE_EXPORT_COLUMNS} fetchPage={(page, pageSize) => listChallenges({ ...filters, page, pageSize })} /><Button variant="outline" onClick={() => setRulesOpen(true)}><Settings2 className="h-4 w-4" /> Regras</Button><Button variant="outline" onClick={() => setImportOpen(true)}><FileSpreadsheet className="h-4 w-4" /> Importar CSV</Button><Button onClick={() => setCreateOpen(true)}><Upload className="h-4 w-4" /> Novo desafio</Button></div>}
       />
+
+      <ChallengeDeliveryPanel units={units.data ?? []} unitsReady={!units.isLoading} onChanged={refresh} />
 
       <div className="mb-5 grid grid-cols-2 gap-3 lg:grid-cols-4">
         <StatCard icon={<Layers className="h-5 w-5" />} label="Total" value={stats.data?.total ?? 0} loading={stats.isLoading} />
         <StatCard icon={<Puzzle className="h-5 w-5" />} label="Ativos" value={stats.data?.active ?? 0} loading={stats.isLoading} />
         <StatCard icon={<FileSpreadsheet className="h-5 w-5" />} label="Rascunhos" value={stats.data?.draft ?? 0} loading={stats.isLoading} />
-        <StatCard icon={<ListChecks className="h-5 w-5" />} label="Aplicações" value={stats.data?.applications ?? 0} hint="Registros reais" loading={stats.isLoading} />
+        <StatCard icon={<ListChecks className="h-5 w-5" />} label="Exibidos até hoje" value={(stats.data?.applications ?? 0).toLocaleString("pt-BR")} loading={stats.isLoading} />
       </div>
 
-      <FilterBar resultText={list.isLoading ? "Carregando…" : `${total} desafio(s)`}>
+      <FilterBar resultText={list.isLoading ? "Carregando…" : `${total} ${total === 1 ? "desafio" : "desafios"}`}>
         <SearchInput value={search} onChange={(value) => { setSearch(value); setPage(1); }} placeholder="Buscar por título ou enunciado" />
         <Select value={unit} onValueChange={(value) => { setUnit(value); setPage(1); }}>
           <SelectTrigger className="w-[190px]"><SelectValue placeholder="Condomínio" /></SelectTrigger>
@@ -558,7 +556,7 @@ export function ChallengesPage() {
               onCheckedChange={(checked) => togglePage(checked === true)}
               aria-label="Selecionar todos os desafios desta página"
             />
-            {selectedCount ? `${selectedCount} selecionado(s)` : "Selecionar esta página"}
+            {selectedCount ? `${selectedCount} ${selectedCount === 1 ? "selecionado" : "selecionados"}` : "Selecionar esta página"}
           </label>
           {selectedCount > 0 && (
             <div className="flex flex-wrap gap-2">
@@ -575,7 +573,7 @@ export function ChallengesPage() {
       {list.isError ? (
         <Card><ErrorState title="Não foi possível carregar os desafios." description={(list.error as Error).message} action={<RetryButton onClick={() => list.refetch()} />} /></Card>
       ) : rows.length === 0 && !list.isLoading ? (
-        <Card><EmptyState icon={<Puzzle className="h-6 w-6" />} title="Ainda não há desafios." description="Crie um desafio ou importe um CSV para começar." action={<Button onClick={() => setCreateOpen(true)}>Novo desafio</Button>} /></Card>
+        <Card><EmptyState icon={<Puzzle className="h-6 w-6" />} title={hasFilters ? "Nenhum desafio com esses filtros." : "Ainda não há desafios."} description={hasFilters ? "Ajuste a busca ou os filtros para ver outros." : "Crie um desafio ou importe um CSV para começar."} action={hasFilters ? undefined : <Button onClick={() => setCreateOpen(true)}>Novo desafio</Button>} /></Card>
       ) : (
         <div className="grid gap-3 md:grid-cols-2">
           {rows.map((challenge) => {
@@ -594,7 +592,7 @@ export function ChallengesPage() {
                   <StatusBadge label={badge.label} tone={badge.tone} />
                 </div>
                 <p className="line-clamp-2 text-sm text-muted-foreground">{challenge.prompt}</p>
-                <div className="flex flex-wrap gap-3 text-xs text-muted-foreground"><span>{challengeKindLabel(challenge.kind)}</span><span>Tempo definido nas regras</span><span>{challenge.unit_name ? unitLabel({ name: challenge.unit_name, city: challenge.unit_city, state: challenge.unit_state }) : "Global"}</span></div>
+                <div className="flex flex-wrap gap-3 text-xs text-muted-foreground"><span>{challengeKindLabel(challenge.kind)}</span><span>{challenge.unit_name ? unitLabel({ name: challenge.unit_name, city: challenge.unit_city, state: challenge.unit_state }) : "Global"}</span></div>
                 <div className="flex flex-wrap gap-2 border-t pt-3">
                   <Button size="sm" variant="outline" onClick={() => setEditingChallenge(challenge)}><Pencil className="h-4 w-4" /> Editar</Button>
                   <EntityHistoryButton entityId={challenge.id} entityTypes={CHALLENGE_HISTORY_TYPES} title={challenge.title} />

@@ -74,7 +74,6 @@ export function MusicStorageSection({
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
             <StatCard
               icon={<HardDrive className="h-5 w-5" />}
-              iconClassName="bg-primary/10 text-primary"
               label="Uso medido no R2"
               value={overview ? formatBytes(overview.used_bytes) : ""}
               hint={failedMeasurements
@@ -86,7 +85,6 @@ export function MusicStorageSection({
             />
             <StatCard
               icon={<Music className="h-5 w-5" />}
-              iconClassName="bg-success/25 text-success-foreground"
               label="Faixas vinculadas"
               value={overview?.linked_tracks ?? 0}
               hint="Em pelo menos uma playlist"
@@ -94,7 +92,6 @@ export function MusicStorageSection({
             />
             <StatCard
               icon={<AlertTriangle className="h-5 w-5" />}
-              iconClassName="bg-warning/20 text-warning-foreground"
               label="Sem playlist"
               value={overview?.orphaned_tracks ?? 0}
               hint="Disponíveis para limpeza segura"
@@ -102,7 +99,6 @@ export function MusicStorageSection({
             />
             <StatCard
               icon={<Trash2 className="h-5 w-5" />}
-              iconClassName="bg-muted text-muted-foreground"
               label="Na fila de limpeza"
               value={overview?.queued_deletions ?? 0}
               hint={failedJobs.length ? `${failedJobs.length} com erro — veja abaixo` : "Aguardando o Worker R2"}

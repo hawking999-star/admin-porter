@@ -73,7 +73,8 @@ export async function listFeedback(filters: FeedbackFilters): Promise<PaginatedR
       "id, type, message, status, app_version, created_at, operators(display_name), units(name, city, state)",
       { count: "exact" },
     )
-    .order("created_at", { ascending: false });
+    .order("created_at", { ascending: false })
+    .order("id");
 
   if (filters.type && filters.type !== "all") query = query.eq("type", filters.type);
   if (filters.status && filters.status !== "all") query = query.eq("status", filters.status);

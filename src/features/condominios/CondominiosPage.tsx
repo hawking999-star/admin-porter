@@ -136,14 +136,14 @@ export function CondominiosPage() {
       <PageHeader
         title="Condomínios"
         description="Unidades vinculadas à operação e aos operadores."
-        action={<><ExportCsvButton filename="condominios-filtrados" rows={rows} columns={UNIT_EXPORT_COLUMNS} /><Button onClick={openNew}><Plus className="h-4 w-4" /> Novo condomínio</Button></>}
+        action={<><ExportCsvButton filename="condominios-filtrados" rows={rows} columns={UNIT_EXPORT_COLUMNS} fetchPage={(page, pageSize) => listUnits({ page, pageSize, search: debouncedSearch, active: activeFilter })} /><Button onClick={openNew}><Plus className="h-4 w-4" /> Novo condomínio</Button></>}
       />
 
       <div className="mb-5 grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
-        <StatCard icon={<Building2 className="h-5 w-5" />} iconClassName="bg-primary/10 text-primary" label="Condomínios ativos" value={stats.active} loading={statsQuery.isLoading} />
-        <StatCard icon={<Users className="h-5 w-5" />} iconClassName="bg-secondary/10 text-secondary" label="Operadores vinculados" value={stats.operators} loading={statsQuery.isLoading} />
-        <StatCard icon={<Building className="h-5 w-5" />} iconClassName="bg-success/25 text-success-foreground" label="Total de condomínios" value={totalUnits} loading={statsQuery.isLoading} />
-        <StatCard icon={<Power className="h-5 w-5" />} iconClassName="bg-muted text-muted-foreground" label="Condomínios inativos" value={stats.inactive} loading={statsQuery.isLoading} />
+        <StatCard icon={<Building2 className="h-5 w-5" />} label="Condomínios ativos" value={stats.active} loading={statsQuery.isLoading} />
+        <StatCard icon={<Users className="h-5 w-5" />} label="Operadores vinculados" value={stats.operators} loading={statsQuery.isLoading} />
+        <StatCard icon={<Building className="h-5 w-5" />} label="Total de condomínios" value={totalUnits} loading={statsQuery.isLoading} />
+        <StatCard icon={<Power className="h-5 w-5" />} label="Condomínios inativos" value={stats.inactive} loading={statsQuery.isLoading} />
       </div>
 
       <FilterBar resultText={!isError ? `${rows.length} de ${total}` : undefined}>
@@ -169,7 +169,7 @@ export function CondominiosPage() {
         <Card className="shadow-sm">
           <ErrorState
             title="Não foi possível carregar os condomínios."
-            description={(error as Error)?.message}
+            description={errorMessage(error)}
             action={<RetryButton onClick={() => refetch()} disabled={isFetching} />}
           />
         </Card>

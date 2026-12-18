@@ -26,8 +26,15 @@ export type ChallengeCsvPreview = {
 
 type CsvRecord = { line: number; cells: string[] };
 
+/** O Excel em português salva CSV com ponto e vírgula; o cabeçalho diz qual foi usado. */
+function detectDelimiter(text: string): "," | ";" {
+  const header = text.slice(0, text.search(/[\r\n]|$/));
+  return header.split(";").length > header.split(",").length ? ";" : ",";
+}
+
 function parseCsvRecords(source: string): { records: CsvRecord[]; error: string | null } {
   const text = source.replace(/^\uFEFF/, "");
+  const delimiter = detectDelimiter(text);
   const records: CsvRecord[] = [];
   let cells: string[] = [];
   let cell = "";
@@ -55,7 +62,7 @@ function parseCsvRecords(source: string): { records: CsvRecord[]; error: string 
       continue;
     }
 
-    if (character === "," && !quoted) {
+    if (character === delimiter && !quoted) {
       cells.push(cell.trim());
       cell = "";
       continue;

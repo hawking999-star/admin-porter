@@ -14,6 +14,7 @@ import { EmptyState, ErrorState, PaginationFooter, RetryButton, StatusBadge } fr
 import { useDebounce } from "@/hooks/useDebounce";
 import { useUrlFilterState, useUrlFilterPatch } from "@/hooks/useUrlFilterState";
 import { errorMessage } from "@/lib/errors";
+import { downloadCsv, type CsvColumn } from "@/lib/csv";
 import {
   actionLabel,
   entityTypeLabel,
@@ -25,32 +26,19 @@ import {
   type AuditLogRow,
 } from "./queries";
 
-function csvCell(value: unknown): string {
-  const text = value == null ? "" : typeof value === "string" ? value : JSON.stringify(value);
-  return `"${text.replace(/"/g, '""')}"`;
-}
+const AUDIT_EXPORT_COLUMNS: CsvColumn<AuditLogRow>[] = [
+  { header: "data", value: (row) => row.occurred_at },
+  { header: "autor", value: (row) => row.admin_name ?? "Sistema" },
+  { header: "acao", value: (row) => actionLabel(row.action) },
+  { header: "area", value: (row) => entityTypeLabel(row.entity_type) },
+  { header: "entidade_id", value: (row) => row.entity_id },
+  { header: "motivo", value: (row) => row.reason },
+  { header: "antes", value: (row) => row.before_data },
+  { header: "depois", value: (row) => row.after_data },
+];
 
 function downloadAuditCsv(rows: AuditLogRow[]) {
-  const header = ["data", "autor", "acao", "area", "entidade_id", "motivo", "antes", "depois"];
-  const lines = rows.map((row) => [
-    row.occurred_at,
-    row.admin_name ?? "Sistema",
-    actionLabel(row.action),
-    entityTypeLabel(row.entity_type),
-    row.entity_id,
-    row.reason,
-    row.before_data,
-    row.after_data,
-  ].map(csvCell).join(","));
-  const blob = new Blob([String.fromCharCode(0xfeff) + [header.map(csvCell).join(","), ...lines].join("\r\n")], {
-    type: "text/csv;charset=utf-8;",
-  });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = `auditoria-${new Date().toISOString().slice(0, 10)}.csv`;
-  link.click();
-  URL.revokeObjectURL(url);
+  downloadCsv(`auditoria-${new Date().toISOString().slice(0, 10)}`, rows, AUDIT_EXPORT_COLUMNS);
 }
 
 function actionTone(action: string): "success" | "warning" | "danger" | "info" | "neutral" {
@@ -65,7 +53,7 @@ function JsonPanel({ title, value }: { title: string; value: unknown }) {
   if (value == null) return null;
   return (
     <div className="space-y-1.5">
-      <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">{title}</p>
+      <p className="text-xs font-semibold text-muted-foreground">{title}</p>
       <pre className="max-h-56 overflow-auto rounded-lg border border-border bg-muted/40 p-3 text-xs leading-relaxed">
         {JSON.stringify(value, null, 2)}
       </pre>
@@ -127,7 +115,6 @@ export function AuditoriaPage() {
   return (
     <>
       <PageHeader
-        eyebrow="Gestão e sistema"
         title="Auditoria"
         description="Registro real das ações administrativas, com autor, data, área e alterações realizadas."
         action={
@@ -143,7 +130,7 @@ export function AuditoriaPage() {
       />
 
       <Card className="mb-5 p-4 shadow-sm">
-        <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-6">
+        <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
           <div className="relative md:col-span-2">
             <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
             <Input data-global-search value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Buscar ação, área ou motivo" className="pl-9" />
@@ -161,12 +148,12 @@ export function AuditoriaPage() {
             <SelectContent><SelectItem value="all">Todos os autores</SelectItem>{(options.data?.admins ?? []).map((admin) => <SelectItem key={admin.id} value={admin.id}>{admin.name}</SelectItem>)}</SelectContent>
           </Select>
           <div className="flex gap-2">
-            <Input type="date" value={dateFrom} onChange={(event) => setDateFrom(event.target.value)} aria-label="Data inicial" />
-            <Input type="date" value={dateTo} onChange={(event) => setDateTo(event.target.value)} aria-label="Data final" />
+            <Input type="date" value={dateFrom} onChange={(event) => setDateFrom(event.target.value)} aria-label="Data inicial" className="min-w-0 px-2" />
+            <Input type="date" value={dateTo} onChange={(event) => setDateTo(event.target.value)} aria-label="Data final" className="min-w-0 px-2" />
           </div>
         </div>
         <div className="mt-3 flex items-center justify-between gap-3 text-sm text-muted-foreground">
-          <span>{list.isLoading ? "Carregando..." : `${total} registro(s)`}</span>
+          <span>{list.isLoading ? "Carregando..." : `${total.toLocaleString("pt-BR")} ${total === 1 ? "registro" : "registros"}`}</span>
           {hasFilters && <Button variant="ghost" size="sm" onClick={clearFilters}>Limpar filtros</Button>}
         </div>
       </Card>

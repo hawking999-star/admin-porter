@@ -13,13 +13,13 @@ export function FilterBar({
   return (
     <div
       className={cn(
-        "sticky top-3 z-20 mb-4 flex flex-wrap items-center gap-2.5 rounded-xl border border-border/80 bg-card/95 p-3 shadow-sm backdrop-blur-sm",
+        "sticky top-0 z-20 mb-4 flex flex-wrap items-center gap-2.5 border-b border-border bg-card py-3",
         className,
       )}
     >
       <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2.5">{children}</div>
       {resultText && (
-        <span className="ml-auto shrink-0 rounded-md bg-muted px-2.5 py-1.5 text-xs font-medium tabular-nums text-muted-foreground">
+        <span className="ml-auto shrink-0 text-sm tabular-nums text-muted-foreground">
           {resultText}
         </span>
       )}

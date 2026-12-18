@@ -1,4 +1,5 @@
 import { supabase } from "@/lib/supabase";
+import type { DeliveryChallenge } from "./delivery";
 
 export type PaginatedResult<T> = {
   rows: T[];
@@ -80,11 +81,11 @@ export type ChallengeFilters = PageParams & {
  * O prefixo BOM (U+FEFF) garante acentos corretos ao abrir no Excel.
  */
 export function challengeCsvTemplate(): string {
-  const header = "titulo,enunciado,alternativa_a,alternativa_b,alternativa_c,alternativa_d,correta";
+  const header = "titulo;enunciado;alternativa_a;alternativa_b;alternativa_c;alternativa_d;correta";
   const rows = [
-    '"Coleta seletiva","Em que dia passa a coleta de recicláveis no condomínio?","Segunda","Quarta","Sexta","Domingo","B"',
-    '"Portaria","Qual o ramal da portaria?","2010","2020","2030","2040","A"',
-    '"Regras da piscina","Até que horário a piscina fica aberta em dias úteis?","20h","21h","22h","23h","C"',
+    '"Coleta seletiva";"Em que dia passa a coleta de recicláveis no condomínio?";"Segunda";"Quarta";"Sexta";"Domingo";"B"',
+    '"Portaria";"Qual o ramal da portaria?";"2010";"2020";"2030";"2040";"A"',
+    '"Regras da piscina";"Até que horário a piscina fica aberta em dias úteis?";"20h";"21h";"22h";"23h";"C"',
   ];
   return String.fromCharCode(0xfeff) + [header, ...rows].join("\r\n") + "\r\n";
 }
@@ -183,6 +184,18 @@ export async function getChallengeRules(unitId: string | null): Promise<Challeng
   };
 }
 
+/** Regras que valem de fato: as do condomínio ou, sem regra própria, as globais. */
+export async function getEffectiveChallengeRules(unitId: string | null): Promise<ChallengeRules> {
+  const own = await getChallengeRules(unitId);
+  return unitId && own.revision === 0 ? getChallengeRules(null) : own;
+}
+
+export async function listDeliveryChallenges(): Promise<DeliveryChallenge[]> {
+  const { data, error } = await supabase.from("challenges").select("id, status, unit_id, updated_at").order("id").limit(1000);
+  if (error) throw error;
+  return data ?? [];
+}
+
 export async function saveChallengeRules(unitId: string | null, rules: ChallengeRules): Promise<void> {
   const { error } = await supabase.rpc("admin_save_challenge_rules", { p_unit_id: unitId, p_rules: rules });
   if (error) throw error;
@@ -275,7 +288,9 @@ export async function listChallenges(filters: ChallengeFilters): Promise<Paginat
       "id, unit_id, title, prompt, kind, status, answer_definition, revision, created_at, updated_at, units(name, city, state)",
       { count: "exact" },
     )
-    .order("created_at", { ascending: false });
+    .order("created_at", { ascending: false })
+    // Uma importação grava todos no mesmo instante: sem desempate, páginas repetiam e pulavam desafios.
+    .order("id");
 
   if (filters.status && filters.status !== "all") query = query.eq("status", filters.status);
   if (filters.kind && filters.kind !== "all") query = query.eq("kind", filters.kind);
@@ -314,7 +329,7 @@ export async function countChallengeStats(): Promise<ChallengeStats> {
     supabase.from("challenges").select("id", { count: "exact", head: true }),
     supabase.from("challenges").select("id", { count: "exact", head: true }).eq("status", "active"),
     supabase.from("challenges").select("id", { count: "exact", head: true }).eq("status", "draft"),
-    supabase.from("challenge_logs").select("id", { count: "exact", head: true }),
+    supabase.from("challenge_logs").select("id", { count: "exact", head: true }).or("displayed_at.not.is.null,answered_at.not.is.null"),
   ]);
 
   const error = total.error ?? active.error ?? draft.error ?? applications.error;

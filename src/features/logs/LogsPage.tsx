@@ -1,17 +1,8 @@
+import { errorMessage } from "@/lib/errors";
 import type { ReactNode } from "react";
-import { useEffect, useMemo, useState } from "react";
+import { useState } from "react";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
-import {
-  Search,
-  RotateCw,
-  ScrollText,
-  AlertTriangle,
-  XCircle,
-  Music,
-  Radio,
-  Activity,
-  Info,
-} from "lucide-react";
+import { Search, RotateCw, ScrollText, Music, Radio, Activity, Info } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { PageHeader } from "@/components/layout/PageHeader";
 import { Input } from "@/components/ui/input";
@@ -31,12 +22,14 @@ import {
 } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import {
+  countLogLevels,
   fetchLogs,
   categoryLabel,
   fmtLogDate,
   fmtLogRelative,
   LOG_CATEGORIES,
   LOG_LEVELS,
+  type LogCursor,
   type LogEntry,
   type LogCategory,
   type LogLevel,
@@ -49,16 +42,17 @@ const LEVEL_META: Record<LogLevel, { label: string; tone: "neutral" | "warning" 
 };
 
 const CATEGORY_ICON: Record<LogCategory, ReactNode> = {
-  sessao: <Radio className="h-3.5 w-3.5 text-secondary" />,
-  status: <Activity className="h-3.5 w-3.5 text-primary" />,
-  importacao: <Music className="h-3.5 w-3.5 text-primary" />,
+  sessao: <Radio className="h-3.5 w-3.5 text-muted-foreground" />,
+  status: <Activity className="h-3.5 w-3.5 text-muted-foreground" />,
+  importacao: <Music className="h-3.5 w-3.5 text-muted-foreground" />,
   evento: <Info className="h-3.5 w-3.5 text-muted-foreground" />,
 };
 
 const LOG_EXPORT_COLUMNS: CsvColumn<LogEntry>[] = [
   { header: "data", value: (row) => row.occurred_at },
   { header: "categoria", value: (row) => categoryLabel(row.category) },
-  { header: "nivel", value: (row) => row.level },
+  { header: "nivel", value: (row) => LEVEL_META[row.level].label },
+  { header: "operador", value: (row) => row.actor },
   { header: "titulo", value: (row) => row.title },
   { header: "detalhe", value: (row) => row.detail },
 ];
@@ -72,31 +66,53 @@ export function LogsPage() {
   const [level, setLevel] = useUrlFilterState<LogLevel | "all">("level", "all");
   const [dateFrom, setDateFrom] = useUrlFilterState("from", "");
   const [dateTo, setDateTo] = useUrlFilterState("to", "");
-  const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(25);
   const debouncedSearch = useDebounce(search, 350);
   const debouncedActor = useDebounce(actor, 350);
 
-  useEffect(() => {
-    setPage(1);
-  }, [debouncedSearch, debouncedActor, category, level, dateFrom, dateTo]);
+  const filterKey = [debouncedSearch, debouncedActor, category, level, dateFrom, dateTo, pageSize].join("\u0000");
+  // Uma posição por página já aberta; trocar de filtro recomeça a lista.
+  const [position, setPosition] = useState(() => ({ filterKey, until: new Date().toISOString(), cursors: [{}] as LogCursor[] }));
+  const restart = () => setPosition({ filterKey, until: new Date().toISOString(), cursors: [{}] });
+  if (position.filterKey !== filterKey) restart();
+  const page = position.cursors.length;
 
+  const filters = {
+    pageSize,
+    search: debouncedSearch,
+    actor: debouncedActor,
+    category,
+    level,
+    dateFrom,
+    dateTo,
+    until: position.until,
+  };
   const { data, isLoading, isError, error, isFetching } = useQuery({
-    queryKey: ["logs", page, pageSize, debouncedSearch, debouncedActor, category, level, dateFrom, dateTo],
-    queryFn: () =>
-      fetchLogs({
-        page,
-        pageSize,
-        search: debouncedSearch,
-        actor: debouncedActor,
-        category,
-        level,
-        dateFrom,
-        dateTo,
-      }),
+    queryKey: ["logs", "page", position],
+    queryFn: () => fetchLogs({ ...filters, cursor: position.cursors[position.cursors.length - 1] }),
     staleTime: 20_000,
     placeholderData: keepPreviousData,
   });
+  const levels = useQuery({
+    queryKey: ["logs", "levels", debouncedSearch, debouncedActor, category, dateFrom, dateTo, position.until],
+    queryFn: () => countLogLevels({ ...filters, level: "all" }),
+    staleTime: 60_000,
+    placeholderData: keepPreviousData,
+  });
+
+  const changePage = (target: number) => {
+    if (target < page) setPosition((current) => ({ ...current, cursors: current.cursors.slice(0, target) }));
+    else if (target > page && data) setPosition((current) => ({ ...current, cursors: [...current.cursors, data.next] }));
+  };
+  // Exporta em sequência, continuando de onde o lote anterior parou.
+  const exportPage = () => {
+    let cursor: LogCursor = {};
+    return async (_page: number, size: number) => {
+      const result = await fetchLogs({ ...filters, pageSize: size, cursor });
+      cursor = result.next;
+      return result;
+    };
+  };
 
   const rows = data?.rows ?? [];
   const total = data?.total ?? 0;
@@ -108,32 +124,24 @@ export function LogsPage() {
     Boolean(dateFrom) ||
     Boolean(dateTo);
 
-  const stats = useMemo(
-    () => ({
-      total: rows.length,
-      errors: rows.filter((l) => l.level === "error").length,
-      warnings: rows.filter((l) => l.level === "warning").length,
-      imports: rows.filter((l) => l.category === "importacao").length,
-    }),
-    [rows],
-  );
-
   const clearFilters = () => {
     patchFilters({ q: null, actor: null, category: null, level: null, from: null, to: null });
-    setPage(1);
   };
 
-  const invalidate = () => qc.invalidateQueries({ queryKey: ["logs"] });
+  const refresh = () => {
+    restart();
+    void qc.invalidateQueries({ queryKey: ["logs"] });
+  };
 
   return (
     <>
       <PageHeader
-        title="Logs"
-        description="Eventos operacionais, mudancas de status e diagnostico de importacoes."
+        title="Logs do sistema"
+        description="Entradas e saídas do app, mudanças de status, importações e atendimentos, do mais novo para o mais antigo."
         action={
           <>
-            <ExportCsvButton filename="logs-filtrados" rows={rows} columns={LOG_EXPORT_COLUMNS} />
-            <Button variant="outline" size="sm" onClick={invalidate} disabled={isFetching}>
+            <ExportCsvButton filename="logs-filtrados" rows={rows} columns={LOG_EXPORT_COLUMNS} fetchPage={exportPage()} />
+            <Button variant="outline" size="sm" onClick={refresh} disabled={isFetching}>
               <RotateCw className={cn("h-4 w-4", isFetching && "animate-spin")} />
               Atualizar
             </Button>
@@ -141,43 +149,25 @@ export function LogsPage() {
         }
       />
 
-      <div className="mb-6 grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        <StatCard
-          icon={<ScrollText className="h-5 w-5" />}
-          label="Registros nesta pagina"
-          value={stats.total}
-          iconClassName="bg-secondary/10 text-secondary"
-          loading={isLoading}
-        />
-        <StatCard
-          icon={<XCircle className="h-5 w-5" />}
-          label="Erros"
-          value={stats.errors}
-          iconClassName="bg-destructive/10 text-destructive"
-          loading={isLoading}
-        />
-        <StatCard
-          icon={<AlertTriangle className="h-5 w-5" />}
-          label="Avisos"
-          value={stats.warnings}
-          iconClassName="bg-warning/15 text-warning-foreground"
-          loading={isLoading}
-        />
-        <StatCard
-          icon={<Music className="h-5 w-5" />}
-          label="Importacoes"
-          value={stats.imports}
-          iconClassName="bg-primary/10 text-primary"
-          loading={isLoading}
-        />
+      <div className="mb-5 grid grid-cols-1 gap-3 sm:grid-cols-3">
+        {(["error", "warning", "info"] as const).map((item) => (
+          <StatCard
+            key={item}
+            label={{ error: "Erros", warning: "Avisos", info: "Informações" }[item]}
+            value={(levels.data?.[item] ?? 0).toLocaleString("pt-BR")}
+            loading={levels.isLoading}
+            active={level === item}
+            onClick={() => setLevel(level === item ? "all" : item)}
+          />
+        ))}
       </div>
 
-      <div className="sticky top-3 z-20 mb-4 flex flex-wrap items-center gap-2.5 rounded-xl border border-border/80 bg-card/95 p-3 shadow-sm backdrop-blur-sm">
+      <div className="sticky top-0 z-20 mb-4 flex flex-wrap items-center gap-2.5 border-b border-border bg-card py-3">
         <div className="relative w-full max-w-md">
           <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
           <Input
             data-global-search
-            placeholder="Buscar por descricao, motivo ou evento..."
+            placeholder="Buscar por motivo, evento ou erro"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             className="h-10 rounded-lg pl-9"
@@ -187,7 +177,7 @@ export function LogsPage() {
         <div className="relative w-full max-w-xs">
           <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
           <Input
-            placeholder="Operador ou usuario..."
+            placeholder="Nome do operador"
             value={actor}
             onChange={(e) => setActor(e.target.value)}
             className="h-10 rounded-lg pl-9"
@@ -241,15 +231,15 @@ export function LogsPage() {
           </Button>
         )}
 
-        {data && <span className="ml-auto text-sm text-muted-foreground">{rows.length} de {total}</span>}
+        {data && <span className="ml-auto text-sm text-muted-foreground">{total.toLocaleString("pt-BR")} registros</span>}
       </div>
 
       {isError ? (
         <Card className="shadow-sm">
           <ErrorState
-            title="Nao foi possivel carregar os logs."
-            description={(error as Error)?.message}
-            action={<RetryButton onClick={invalidate} disabled={isFetching} />}
+            title="Não foi possível carregar os logs."
+            description={errorMessage(error)}
+            action={<RetryButton onClick={refresh} disabled={isFetching} />}
           />
         </Card>
       ) : (
@@ -260,8 +250,8 @@ export function LogsPage() {
                 <TableRow className="hover:bg-transparent">
                   <TableHead className="w-[130px]">Quando</TableHead>
                   <TableHead className="w-[140px]">Categoria</TableHead>
-                  <TableHead>Descricao</TableHead>
-                  <TableHead className="w-[110px]">Nivel</TableHead>
+                  <TableHead>Descrição</TableHead>
+                  <TableHead className="w-[110px]">Nível</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -283,7 +273,7 @@ export function LogsPage() {
                         description={
                           hasFilters
                             ? "Ajuste ou limpe os filtros para ampliar a busca."
-                            : "Aguarde novos eventos da operacao."
+                            : "Aguarde novos eventos da operação."
                         }
                         action={
                           hasFilters ? (
@@ -330,11 +320,8 @@ export function LogsPage() {
           pageSize={pageSize}
           total={total}
           isLoading={isLoading || isFetching}
-          onPageChange={setPage}
-          onPageSizeChange={(value) => {
-            setPageSize(value);
-            setPage(1);
-          }}
+          onPageChange={changePage}
+          onPageSizeChange={setPageSize}
         />
       )}
     </>

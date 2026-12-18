@@ -14,10 +14,21 @@ function csvCell(value: unknown): string {
   return `"${text.replaceAll('"', '""')}"`;
 }
 
+/** Ponto e vírgula: com vírgula, o Excel em português abre tudo em uma coluna só. */
+export function csvLine(values: unknown[]): string {
+  return values.map(csvCell).join(";");
+}
+
 export function downloadCsv<Row>(filename: string, rows: Row[], columns: CsvColumn<Row>[]): void {
-  const header = columns.map((column) => csvCell(column.header)).join(",");
-  const body = rows.map((row) => columns.map((column) => csvCell(column.value(row))).join(","));
-  const blob = new Blob([String.fromCharCode(0xfeff) + [header, ...body].join("\r\n")], {
+  downloadCsvLines(filename, [
+    csvLine(columns.map((column) => column.header)),
+    ...rows.map((row) => csvLine(columns.map((column) => column.value(row)))),
+  ]);
+}
+
+/** O prefixo BOM (U+FEFF) faz o Excel abrir os acentos corretamente. */
+export function downloadCsvLines(filename: string, lines: string[]): void {
+  const blob = new Blob([String.fromCharCode(0xfeff) + lines.join("\r\n")], {
     type: "text/csv;charset=utf-8;",
   });
   const url = URL.createObjectURL(blob);

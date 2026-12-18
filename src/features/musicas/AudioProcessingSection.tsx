@@ -64,10 +64,10 @@ export function AudioProcessingSection({
       </div>
 
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
-        <StatCard icon={<ServerCog className="h-5 w-5" />} iconClassName={health?.worker?.state === "healthy" ? "bg-success/25 text-success-foreground" : "bg-warning/20 text-warning-foreground"} label="Worker" value={health?.worker?.state === "healthy" ? "Online" : healthStateLabel(health?.worker?.state)} hint={health?.worker?.last_seen_at ? `Heartbeat ${relOrDate(health.worker.last_seen_at)}` : "Sem heartbeat"} loading={loading} />
-        <StatCard icon={<Activity className="h-5 w-5" />} iconClassName={provider?.status === "healthy" ? "bg-success/25 text-success-foreground" : "bg-warning/20 text-warning-foreground"} label="Fornecedor" value={healthStateLabel(provider?.status)} hint={provider?.error_message ?? "YouTube e resolução de fontes"} loading={loading} />
-        <StatCard icon={<Cloud className="h-5 w-5" />} iconClassName={health?.r2?.state === "healthy" ? "bg-success/25 text-success-foreground" : "bg-warning/20 text-warning-foreground"} label="Cloudflare R2" value={healthStateLabel(health?.r2?.state)} hint={health?.r2?.message ?? "Armazenamento dos arquivos"} loading={loading} />
-        <StatCard icon={<Database className="h-5 w-5" />} iconClassName={health?.database_connected ? "bg-success/25 text-success-foreground" : "bg-warning/20 text-warning-foreground"} label="Gateway/API" value={health?.database_connected ? "Conectado" : "Verificando"} hint="Contrato autenticado do processamento" loading={loading} />
+        <StatCard icon={<ServerCog className="h-5 w-5" />} label="Worker" value={health?.worker?.state === "healthy" ? "Online" : healthStateLabel(health?.worker?.state)} hint={health?.worker?.last_seen_at ? `Heartbeat ${relOrDate(health.worker.last_seen_at)}` : "Sem heartbeat"} loading={loading} />
+        <StatCard icon={<Activity className="h-5 w-5" />} label="Fornecedor" value={healthStateLabel(provider?.status)} hint={provider?.error_message ?? "YouTube e resolução de fontes"} loading={loading} />
+        <StatCard icon={<Cloud className="h-5 w-5" />} label="Cloudflare R2" value={healthStateLabel(health?.r2?.state)} hint={health?.r2?.message ?? "Armazenamento dos arquivos"} loading={loading} />
+        <StatCard icon={<Database className="h-5 w-5" />} label="Gateway/API" value={health?.database_connected ? "Conectado" : "Verificando"} hint="Contrato autenticado do processamento" loading={loading} />
       </div>
 
       <PlaylistPolicyCard />

@@ -98,7 +98,7 @@ export function useMusicMutations(ui: {
       toast.success("Importação reenfileirada");
     },
     onError: (err: unknown) => {
-      const msg = err instanceof Error ? err.message : "Erro ao reenfileirar importação";
+      const msg = errorMessage(err, "Erro ao reenfileirar importação");
       toast.error("Não foi possível tentar novamente", { description: msg });
       invalidateMusic();
     },
@@ -112,7 +112,7 @@ export function useMusicMutations(ui: {
       toast.success("Envio reenfileirado para importação");
     },
     onError: (err: unknown) => {
-      const msg = err instanceof Error ? err.message : "Erro ao reimportar envio";
+      const msg = errorMessage(err, "Erro ao reimportar envio");
       toast.error("Não foi possível reimportar este envio", { description: msg });
       invalidateMusic();
     },
@@ -137,7 +137,7 @@ export function useMusicMutations(ui: {
       ui.closeRename();
     },
     onError: (err: unknown) => {
-      const msg = err instanceof Error ? err.message : "Erro ao renomear playlist";
+      const msg = errorMessage(err, "Erro ao renomear playlist");
       toast.error("Não foi possível renomear", { description: msg });
     },
   });
@@ -150,7 +150,7 @@ export function useMusicMutations(ui: {
       ui.closeRemoveTrack();
     },
     onError: (err: unknown) => {
-      const msg = err instanceof Error ? err.message : "Erro ao remover música";
+      const msg = errorMessage(err, "Erro ao remover música");
       toast.error("Não foi possível remover", { description: msg });
     },
   });
@@ -163,7 +163,7 @@ export function useMusicMutations(ui: {
       ui.closeArchive();
     },
     onError: (err: unknown) => {
-      const msg = err instanceof Error ? err.message : "Erro ao arquivar playlist";
+      const msg = errorMessage(err, "Erro ao arquivar playlist");
       toast.error("Não foi possível arquivar", { description: msg });
     },
   });

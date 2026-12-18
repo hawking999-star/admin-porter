@@ -2,6 +2,7 @@ import { supabase } from "@/lib/supabase";
 import { buildPeriodRange, type PeriodPreset } from "@/lib/period";
 import { effectiveStatisticsStart, fetchStatisticsResetInfo } from "@/lib/statistics";
 import { unitLabel } from "@/lib/unit-label";
+import { STATUS_ORDER, fetchOperatorStates, statusLabel } from "@/features/overview/queries";
 
 export { buildPeriodRange, type PeriodPreset };
 export type ShiftFilter = "all" | "day" | "night" | "other";
@@ -160,13 +161,14 @@ export async function fetchAnalyticsDashboard(filters: AnalyticsFilters): Promis
   const challengeDashboardPromise = challengesStartAt === sessionsStartAt
     ? dashboardPromise
     : supabase.rpc("admin_analytics_dashboard", { p_request: challengesRequest });
-  const [dashboardResult, challengeDashboardResult, callsResult, leaderboardResult, attentionResult, unitsResult] = await Promise.all([
+  const [dashboardResult, challengeDashboardResult, callsResult, leaderboardResult, attentionResult, unitsResult, presence] = await Promise.all([
     dashboardPromise,
     challengeDashboardPromise,
     supabase.rpc("admin_analytics_answered_calls", { p_request: requestFor(callsStartAt) }),
     supabase.rpc("admin_challenge_leaderboard", { p_request: challengesRequest }),
     supabase.rpc("admin_operator_attention_leaderboard", { p_request: requestFor(attentionStartAt) }),
     supabase.from("units").select("id, name, city, state, code").eq("active", true).order("name").limit(500),
+    fetchOperatorStates(),
   ]);
 
   if (dashboardResult.error) throw dashboardResult.error;
@@ -228,8 +230,20 @@ export async function fetchAnalyticsDashboard(filters: AnalyticsFilters): Promis
       unit_code: unit?.code ?? null,
     };
   });
+  // Mesma regra e mesma contagem da Visão Geral: quem nunca entrou no app fica de fora.
+  const statusByOperator = new Map(presence.map((row) => [row.operator_id, row.status]));
+  const currentStatuses = operatorIdentities
+    .filter((operator) => filters.unitId === "all" || operator.unit_id === filters.unitId)
+    .filter((operator) => filters.operatorId === "all" || operator.id === filters.operatorId)
+    .flatMap((operator) => statusByOperator.get(operator.id) ?? []);
+  const statusBreakdown = STATUS_ORDER.map((status) => ({
+    status,
+    label: statusLabel(status),
+    count: currentStatuses.filter((value) => value === status).length,
+  }));
   return {
     ...dashboard,
+    status_breakdown: statusBreakdown,
     statistics_reset_at: resetInfo.reset_at,
     statistics_resets: resetInfo.resets,
     filter_options: {
@@ -281,11 +295,10 @@ export function formatDateTime(iso: string | null | undefined): string {
   });
 }
 
-export function formatBucket(iso: string): string {
-  const date = new Date(iso);
-  return date.toLocaleString("pt-BR", {
-    day: "2-digit",
-    month: "2-digit",
-    hour: "2-digit",
-  });
+/** Rótulo do intervalo. Usa o meio dele para que o dia saia certo em qualquer fuso. */
+export function formatBucket(iso: string, hourly: boolean): string {
+  const date = new Date(Date.parse(iso) + (hourly ? 0 : 12 * 3_600_000));
+  return hourly
+    ? `${date.toLocaleDateString("pt-BR", { day: "2-digit", month: "2-digit" })} ${String(date.getHours()).padStart(2, "0")}h`
+    : date.toLocaleDateString("pt-BR", { day: "2-digit", month: "2-digit" });
 }

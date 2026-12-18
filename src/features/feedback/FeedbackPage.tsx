@@ -1,3 +1,4 @@
+import { errorMessage } from "@/lib/errors";
 import { useEffect, useState } from "react";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useSearchParams } from "react-router-dom";
@@ -244,7 +245,7 @@ export function FeedbackPage() {
       qc.invalidateQueries({ queryKey: ["feedback-stats"] });
     },
     onError: (err: unknown) => {
-      const msg = err instanceof Error ? err.message : "Erro ao salvar";
+      const msg = errorMessage(err, "Erro ao salvar");
       toast.error("Não foi possível atualizar", { description: msg });
     },
   });
@@ -270,13 +271,13 @@ export function FeedbackPage() {
 
   return (
     <>
-      <PageHeader title="Feedback" description="Retornos enviados pelos operadores dentro do app." action={<ExportCsvButton filename="feedbacks-filtrados" rows={rows} columns={FEEDBACK_EXPORT_COLUMNS} />} />
+      <PageHeader title="Feedback" description="Retornos enviados pelos operadores dentro do app." action={<ExportCsvButton filename="feedbacks-filtrados" rows={rows} columns={FEEDBACK_EXPORT_COLUMNS} fetchPage={(page, pageSize) => listFeedback({ page, pageSize, search: debouncedSearch, type: typeFilter, status: statusFilter })} />} />
 
       <div className="mb-5 grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
-        <StatCard icon={<BellDot className="h-5 w-5" />} label="Pendentes" value={stats.pending} hint="Aguardando leitura" iconClassName="bg-warning/15 text-warning-foreground" loading={statsQuery.isLoading} />
-        <StatCard icon={<CheckCircle2 className="h-5 w-5" />} label="Resolvidos" value={stats.resolved} hint="Já respondidos" iconClassName="bg-success/30 text-success-foreground" loading={statsQuery.isLoading} />
-        <StatCard icon={<AlertTriangle className="h-5 w-5" />} label="Problemas" value={stats.problems} hint="Relatos de erro" iconClassName="bg-destructive/10 text-destructive" loading={statsQuery.isLoading} />
-        <StatCard icon={<CalendarClock className="h-5 w-5" />} label="Recebidos hoje" value={stats.today} hint="Nas últimas horas" iconClassName="bg-primary/10 text-primary" loading={statsQuery.isLoading} />
+        <StatCard icon={<BellDot className="h-5 w-5" />} label="Pendentes" value={stats.pending} hint="Aguardando leitura" loading={statsQuery.isLoading} />
+        <StatCard icon={<CheckCircle2 className="h-5 w-5" />} label="Resolvidos" value={stats.resolved} hint="Já respondidos" loading={statsQuery.isLoading} />
+        <StatCard icon={<AlertTriangle className="h-5 w-5" />} label="Problemas" value={stats.problems} hint="Relatos de erro" loading={statsQuery.isLoading} />
+        <StatCard icon={<CalendarClock className="h-5 w-5" />} label="Recebidos hoje" value={stats.today} hint="Nas últimas horas" loading={statsQuery.isLoading} />
       </div>
 
       <FilterBar resultText={!isError ? `${rows.length} de ${total}` : undefined}>
@@ -317,7 +318,7 @@ export function FeedbackPage() {
         <Card className="shadow-sm">
           <ErrorState
             title="Não foi possível carregar os feedbacks."
-            description={(error as Error)?.message}
+            description={errorMessage(error)}
             action={<RetryButton onClick={() => refetch()} disabled={isFetching} />}
           />
         </Card>

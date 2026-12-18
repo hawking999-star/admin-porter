@@ -26,7 +26,7 @@ export function PeriodFilter({
     <div className={className}>
       <Select value={value} onValueChange={(next) => onValueChange(next as PeriodPreset)}>
         <SelectTrigger className="h-10 min-w-40 bg-background">
-          <span className="flex min-w-0 items-center gap-2">
+          <span className="flex! min-w-0 items-center gap-2">
             <CalendarDays className="h-4 w-4 shrink-0 text-muted-foreground" />
             <SelectValue />
           </span>

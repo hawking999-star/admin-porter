@@ -72,7 +72,7 @@ export function PlaylistList({
                 else next.add(unit);
                 return next;
               })}
-              className="flex w-full items-center gap-2 rounded-md px-1 py-1 text-left text-xs font-semibold uppercase tracking-wide text-muted-foreground transition-colors hover:bg-muted/40"
+              className="flex w-full items-center gap-2 rounded-md px-1 py-1 text-left text-xs font-semibold text-muted-foreground transition-colors hover:bg-muted/40"
             >
               <Building2 className="h-3.5 w-3.5 shrink-0" />
               <span className="truncate">{unit}</span>

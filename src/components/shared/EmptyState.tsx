@@ -26,7 +26,7 @@ export function EmptyState({
       )}
     >
       {icon && (
-        <div className="flex h-12 w-12 items-center justify-center rounded-full bg-muted text-muted-foreground">
+        <div className="text-muted-foreground" aria-hidden="true">
           {icon}
         </div>
       )}

@@ -163,7 +163,8 @@ export async function listOperators(filters: OperatorFilters): Promise<Paginated
       "id, registered_name, display_name, username, unit_id, role, session_policy, active, auth_user_id, units(name, city, state), shifts(name, starts_at, ends_at)",
       { count: "exact" },
     )
-    .order("display_name");
+    .order("display_name")
+    .order("id");
 
   if (term) {
     const clean = term.replace(/[%,()]/g, "");
@@ -330,7 +331,7 @@ export async function setOperatorActive(op: Operator, active: boolean): Promise<
   });
 }
 
-/* --------------------- Nomes de exibiÃ§Ã£o e moderaÃ§Ã£o -------------------- */
+/* --------------------- Nomes de exibição e moderação -------------------- */
 
 export type DisplayNameResult = "allowed" | "blocked" | "approved" | "rejected" | "rate_limited";
 
@@ -395,7 +396,7 @@ type RpcEnvelope<T> = {
 function assertRpcSuccess<T>(payload: unknown): T {
   const envelope = payload as RpcEnvelope<T> | null;
   if (!envelope?.success || envelope.data == null) {
-    throw new Error(envelope?.error?.message ?? "NÃ£o foi possÃ­vel concluir a operaÃ§Ã£o.");
+    throw new Error(envelope?.error?.message ?? "Não foi possível concluir a operação.");
   }
   return envelope.data;
 }

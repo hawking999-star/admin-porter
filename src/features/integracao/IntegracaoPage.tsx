@@ -224,11 +224,11 @@ export function IntegracaoPage() {
       ) : (
         <div className="space-y-5">
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-5">
-            <StatCard icon={<Database className="h-5 w-5" />} iconClassName="bg-success/25 text-success-foreground" label="Supabase" value={status?.database_connected ? "Conectado" : "Verificando"} hint="Leitura autenticada pelo painel" loading={statusQuery.isLoading} />
-            <StatCard icon={<ServerCog className="h-5 w-5" />} iconClassName={status?.worker?.state === "healthy" ? "bg-success/25 text-success-foreground" : "bg-warning/20 text-warning-foreground"} label="Worker" value={status?.worker?.state === "healthy" ? "Online" : status?.worker?.state === "offline" ? "Offline" : "Verificando"} hint={status?.worker?.last_seen_at ? `Heartbeat há ${status.worker.age_seconds ?? 0}s` : "Aguardando heartbeat"} loading={statusQuery.isLoading} />
-            <StatCard icon={<Cloud className="h-5 w-5" />} iconClassName={r2.state === "healthy" ? "bg-success/25 text-success-foreground" : r2.state === "unknown" ? "bg-muted text-muted-foreground" : "bg-warning/20 text-warning-foreground"} label="Cloudflare R2" value={r2.label} hint={<span title={r2.detail}>{r2.detail}</span>} loading={statusQuery.isLoading} />
-            <StatCard icon={<TriangleAlert className="h-5 w-5" />} iconClassName="bg-warning/20 text-warning-foreground" label="Falhas de importação" value={status?.imports.with_errors ?? 0} hint="Erros pendentes de tratamento" loading={statusQuery.isLoading} />
-            <StatCard icon={<HardDrive className="h-5 w-5" />} iconClassName="bg-primary/10 text-primary" label="Limpeza no R2" value={status?.storage_cleanup.queued ?? 0} hint="Arquivos aguardando remoção segura" loading={statusQuery.isLoading} />
+            <StatCard icon={<Database className="h-5 w-5" />} label="Supabase" value={status?.database_connected ? "Conectado" : "Verificando"} hint="Leitura autenticada pelo painel" loading={statusQuery.isLoading} />
+            <StatCard icon={<ServerCog className="h-5 w-5" />} label="Worker" value={status?.worker?.state === "healthy" ? "Online" : status?.worker?.state === "offline" ? "Offline" : "Verificando"} hint={status?.worker?.last_seen_at ? `Heartbeat há ${status.worker.age_seconds ?? 0}s` : "Aguardando heartbeat"} loading={statusQuery.isLoading} />
+            <StatCard icon={<Cloud className="h-5 w-5" />} label="Cloudflare R2" value={r2.label} hint={<span title={r2.detail}>{r2.detail}</span>} loading={statusQuery.isLoading} />
+            <StatCard icon={<TriangleAlert className="h-5 w-5" />} label="Falhas de importação" value={status?.imports.with_errors ?? 0} hint="Erros pendentes de tratamento" loading={statusQuery.isLoading} />
+            <StatCard icon={<HardDrive className="h-5 w-5" />} label="Limpeza no R2" value={status?.storage_cleanup.queued ?? 0} hint="Arquivos aguardando remoção segura" loading={statusQuery.isLoading} />
           </div>
 
           {importHealth && (

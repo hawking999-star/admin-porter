@@ -84,7 +84,7 @@ export function DetailPanel({
 
       {/* Link completo */}
       <div className="mt-5">
-        <p className="mb-1.5 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Link enviado</p>
+        <p className="mb-1.5 text-xs font-semibold text-muted-foreground">Link enviado</p>
         {p.source_url ? (
           <div className="flex items-center gap-2 rounded-lg border border-border bg-muted/40 p-2.5">
             <span className={cn("shrink-0", m.fg)}>{m.icon({ className: cn("size-4", m.fg) })}</span>
@@ -125,7 +125,7 @@ export function DetailPanel({
 
       {(canAcknowledgeError || p.approval_status === "rejected") && (
         <div className="mt-5 rounded-lg border border-border bg-muted/30 p-3">
-          <p className="mb-1.5 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+          <p className="mb-1.5 text-xs font-semibold text-muted-foreground">
             Motivo
           </p>
           {p.approval_status === "rejected" ? (
@@ -160,7 +160,7 @@ export function DetailPanel({
       {/* Preview */}
       {embed && (
         <div className="mt-5">
-          <p className="mb-1.5 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Prévia</p>
+          <p className="mb-1.5 text-xs font-semibold text-muted-foreground">Prévia</p>
           <div className="overflow-hidden rounded-lg border border-border">
             <iframe
               src={embed}
@@ -176,7 +176,7 @@ export function DetailPanel({
 
       {/* Histórico */}
       <div className="mt-5">
-        <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Histórico</p>
+        <p className="mb-2 text-xs font-semibold text-muted-foreground">Histórico</p>
         <ol className="space-y-3 border-l border-border pl-4">
           <TimelineItem color="bg-primary" label="Link enviado" date={p.submitted_at} empty="Ainda não enviado" />
           {p.approval_status === "approved" && (
@@ -194,7 +194,7 @@ export function DetailPanel({
       </div>
 
       <div className="mt-5">
-        <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Auditoria</p>
+        <p className="mb-2 text-xs font-semibold text-muted-foreground">Auditoria</p>
         <div className="grid gap-2 text-sm">
           <InfoRow label="Solicitada em" value={fmtDate(p.submitted_at)} />
           <InfoRow label="Revisada em" value={fmtDate(p.reviewed_at)} />
@@ -267,7 +267,7 @@ function PlaylistNotesEditor({
     <section className="mt-5 rounded-lg border border-border bg-muted/20 p-3">
       <div className="mb-2 flex items-start justify-between gap-3">
         <div>
-          <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+          <p className="text-xs font-semibold text-muted-foreground">
             Observações internas
           </p>
           <p className="mt-1 text-xs text-muted-foreground">

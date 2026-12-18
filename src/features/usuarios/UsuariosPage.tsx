@@ -213,10 +213,10 @@ function OperadoresTab() {
   return (
     <>
       <div className="mb-5 grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
-        <StatCard icon={<UserCheck className="h-5 w-5" />} iconClassName="bg-success/25 text-success-foreground" label="Operadores ativos" value={stats.active} loading={statsQuery.isLoading} />
-        <StatCard icon={<UserX className="h-5 w-5" />} iconClassName="bg-muted text-muted-foreground" label="Operadores inativos" value={stats.inactive} loading={statsQuery.isLoading} />
-        <StatCard icon={<ShieldCheck className="h-5 w-5" />} iconClassName="bg-secondary/10 text-secondary" label="Supervisores" value={stats.supervisors} loading={statsQuery.isLoading} />
-        <StatCard icon={<KeyRound className="h-5 w-5" />} iconClassName="bg-warning/15 text-warning-foreground" label="Sem login vinculado" value={stats.noLogin} loading={statsQuery.isLoading} />
+        <StatCard icon={<UserCheck className="h-5 w-5" />} label="Operadores ativos" value={stats.active} loading={statsQuery.isLoading} />
+        <StatCard icon={<UserX className="h-5 w-5" />} label="Operadores inativos" value={stats.inactive} loading={statsQuery.isLoading} />
+        <StatCard icon={<ShieldCheck className="h-5 w-5" />} label="Supervisores" value={stats.supervisors} loading={statsQuery.isLoading} />
+        <StatCard icon={<KeyRound className="h-5 w-5" />} label="Sem login vinculado" value={stats.noLogin} loading={statsQuery.isLoading} />
       </div>
 
       <FilterBar>
@@ -259,7 +259,7 @@ function OperadoresTab() {
         {hasFilters && <Button variant="outline" onClick={clearFilters}>Limpar filtros</Button>}
         <div className="ml-auto flex items-center gap-3">
           <span className="text-sm text-muted-foreground">{rows.length} de {total}</span>
-          <ExportCsvButton filename="operadores-filtrados" rows={rows} columns={OPERATOR_EXPORT_COLUMNS} />
+          <ExportCsvButton filename="operadores-filtrados" rows={rows} columns={OPERATOR_EXPORT_COLUMNS} fetchPage={(page, pageSize) => listOperators({ page, pageSize, search: debouncedSearch, unitId: unitFilter, active: activeFilter, role: roleFilter })} />
           <Button onClick={openNew}>
             <Plus className="h-4 w-4" /> Novo operador
           </Button>
@@ -270,7 +270,7 @@ function OperadoresTab() {
         <Card className="shadow-sm">
           <ErrorState
             title="Não foi possível carregar os operadores."
-            description={(error as Error)?.message}
+            description={errorMessage(error)}
             action={<RetryButton onClick={() => refetch()} disabled={isFetching} />}
           />
         </Card>
@@ -430,7 +430,7 @@ function AcessosTab() {
         <Card className="shadow-sm">
           <ErrorState
             title="Não foi possível carregar os acessos."
-            description={(error as Error)?.message}
+            description={errorMessage(error)}
             action={<RetryButton onClick={() => refetch()} disabled={isFetching} />}
           />
         </Card>

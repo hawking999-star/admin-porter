@@ -1,3 +1,4 @@
+import { errorMessage } from "@/lib/errors";
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import type { Session, User } from "@supabase/supabase-js";
 import { useQueryClient } from "@tanstack/react-query";
@@ -136,7 +137,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         void queryClient.cancelQueries();
         queryClient.clear();
         setPermissionError("Você não tem permissão para acessar o PTM ADMIN.");
-        setAuthError(err instanceof Error ? err.message : "Falha ao validar o acesso administrativo.");
+        setAuthError(errorMessage(err, "Falha ao validar o acesso administrativo."));
       } finally {
         if (mounted && loadId === loadIdRef.current) {
           validating = false;

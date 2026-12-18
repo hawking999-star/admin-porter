@@ -4,6 +4,7 @@
  */
 export { StatCard } from "./StatCard";
 export { StatusBadge } from "./StatusBadge";
+export { StatusBreakdown } from "./StatusBreakdown";
 export { EmptyState } from "./EmptyState";
 export { SectionCard } from "./SectionCard";
 export { ComingSoonPage } from "./ComingSoonPage";

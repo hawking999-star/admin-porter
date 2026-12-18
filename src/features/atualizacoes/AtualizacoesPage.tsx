@@ -507,8 +507,8 @@ export function AtualizacoesPage() {
         action={
           <div className="flex flex-wrap items-center gap-2">
             {tab === "versoes"
-              ? <ExportCsvButton filename="versoes-filtradas" rows={releases} columns={RELEASE_EXPORT_COLUMNS} />
-              : <ExportCsvButton filename="avisos-filtrados" rows={sortedNotices} columns={NOTICE_EXPORT_COLUMNS} />}
+              ? <ExportCsvButton filename="versoes-filtradas" rows={releases} columns={RELEASE_EXPORT_COLUMNS} fetchPage={(page, pageSize) => listAppReleases({ page, pageSize, search: debouncedSearch, status })} />
+              : <ExportCsvButton filename="avisos-filtrados" rows={sortedNotices} columns={NOTICE_EXPORT_COLUMNS} fetchPage={(page, pageSize) => listAppNotices({ page, pageSize, search: debouncedNoticeSearch, status: noticeStatus, severity: noticeSeverity })} />}
             <Button variant="outline" size="sm" onClick={() => setNoticeDialog("new")}>
               <Megaphone className="h-4 w-4" /> Novo aviso
             </Button>
@@ -528,7 +528,6 @@ export function AtualizacoesPage() {
       <div className="mb-6 grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <StatCard
           icon={<Rocket className="h-5 w-5" />}
-          iconClassName="bg-success/25 text-success-foreground"
           label="Versão em produção"
           value={current?.version ?? "—"}
           hint={current ? `Liberada em ${fmtDate(current.released_at)}` : "Nenhuma versão ativa"}
@@ -550,7 +549,6 @@ export function AtualizacoesPage() {
         />
         <StatCard
           icon={<Megaphone className="h-5 w-5" />}
-          iconClassName="bg-warning/20 text-warning-foreground"
           label="Avisos ativos"
           value={activeNotices}
           hint={`${stats.released} versões no histórico`}
@@ -631,7 +629,7 @@ export function AtualizacoesPage() {
             <Card className="shadow-sm">
               <ErrorState
                 title="Não foi possível carregar as versões."
-                description={(error as Error)?.message}
+                description={errorMessage(error)}
                 action={<RetryButton onClick={invalidate} disabled={isFetching} />}
               />
             </Card>
@@ -1615,7 +1613,7 @@ function ReleaseNotePreview({
 }) {
   return (
     <aside className="lg:sticky lg:top-0 lg:self-start">
-      <p className="mb-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">Prévia no app</p>
+      <p className="mb-2 text-xs font-medium text-muted-foreground">Prévia no app</p>
       <div className="overflow-hidden rounded-lg border border-border bg-background shadow-sm">
         <div className="flex items-center justify-between border-b border-border bg-muted/40 px-4 py-3">
           <div>
@@ -1927,31 +1925,31 @@ function NoticePreview({ input }: { input: AppNoticeInput }) {
   const severity = NOTICE_SEVERITY_META[input.severity];
   const colors: Record<NoticeSeverity, { header: string; icon: string; accent: string }> = {
     info: {
-      header: "bg-blue-50 text-blue-950 dark:bg-blue-950/40 dark:text-blue-100",
-      icon: "bg-blue-100 text-blue-700 dark:bg-blue-900/70 dark:text-blue-200",
-      accent: "text-blue-600",
+      header: "bg-primary/10 text-foreground",
+      icon: "bg-primary/15 text-primary",
+      accent: "text-primary",
     },
     warning: {
-      header: "bg-amber-50 text-amber-950 dark:bg-amber-950/40 dark:text-amber-100",
-      icon: "bg-amber-100 text-amber-700 dark:bg-amber-900/70 dark:text-amber-200",
-      accent: "text-amber-600",
+      header: "bg-warning/15 text-foreground",
+      icon: "bg-warning/20 text-warning-foreground",
+      accent: "text-warning-foreground",
     },
     critical: {
-      header: "bg-red-50 text-red-950 dark:bg-red-950/40 dark:text-red-100",
-      icon: "bg-red-100 text-red-700 dark:bg-red-900/70 dark:text-red-200",
-      accent: "text-red-600",
+      header: "bg-destructive/10 text-foreground",
+      icon: "bg-destructive/15 text-destructive",
+      accent: "text-destructive",
     },
     success: {
-      header: "bg-emerald-50 text-emerald-950 dark:bg-emerald-950/40 dark:text-emerald-100",
-      icon: "bg-emerald-100 text-emerald-700 dark:bg-emerald-900/70 dark:text-emerald-200",
-      accent: "text-emerald-600",
+      header: "bg-success/25 text-foreground",
+      icon: "bg-success/50 text-success-foreground",
+      accent: "text-success-foreground",
     },
   };
   const color = colors[input.severity];
 
   return (
     <aside className="lg:sticky lg:top-0 lg:self-start">
-      <p className="mb-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">Prévia no app</p>
+      <p className="mb-2 text-xs font-medium text-muted-foreground">Prévia no app</p>
       <div className="overflow-hidden rounded-lg border border-border bg-background shadow-sm">
         <div className={cn("flex items-center gap-3 border-b border-border px-4 py-3", color.header)}>
           <span className={cn("flex h-9 w-9 shrink-0 items-center justify-center rounded-full", color.icon)}>
@@ -2021,7 +2019,7 @@ function ReleaseDialog({
       });
     } catch (err) {
       toast.error("latest.yml inválido", {
-        description: err instanceof Error ? err.message : "Não foi possível ler o arquivo.",
+        description: errorMessage(err, "Não foi possível ler o arquivo."),
       });
     }
   };

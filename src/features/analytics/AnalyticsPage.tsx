@@ -1,35 +1,10 @@
 import { useMemo, useState, type ReactNode } from "react";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import {
-  Area,
-  AreaChart,
-  Cell,
-  CartesianGrid,
-  Pie,
-  PieChart,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from "recharts";
-import {
-  Activity,
-  AlertCircle,
-  BarChart3,
-  Clock3,
-  Download,
-  Loader2,
-  Phone,
-  PhoneIncoming,
-  RotateCcw,
-  ShieldCheck,
-  Trophy,
-  Users,
-} from "lucide-react";
+import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
+import { BarChart3, Download, Loader2, RotateCcw, RotateCw } from "lucide-react";
 import { PageHeader } from "@/components/layout/PageHeader";
 import { Button } from "@/components/ui/button";
-import { Card } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
@@ -47,9 +22,11 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { EmptyState, ErrorState, PeriodFilter, RetryButton } from "@/components/shared";
+import { EmptyState, ErrorState, PeriodFilter, RetryButton, StatCard, StatusBreakdown } from "@/components/shared";
+import { csvLine, downloadCsvLines } from "@/lib/csv";
+import { cn } from "@/lib/utils";
 import { todayInput, type PeriodPreset } from "@/lib/period";
-import { useUrlFilterState } from "@/hooks/useUrlFilterState";
+import { useUrlFilterPatch, useUrlFilterState } from "@/hooks/useUrlFilterState";
 import { errorMessage } from "@/lib/errors";
 import { resetStatistics, type StatisticsResetCategory } from "@/lib/statistics";
 import { unitLabel } from "@/lib/unit-label";
@@ -73,207 +50,160 @@ const RESET_OPTIONS: Array<{ value: StatisticsResetCategory; label: string; desc
   { value: "attention", label: "Atenção operacional", description: "Ocorrências de ociosidade e bloqueios." },
 ];
 
-function csvCell(value: unknown) {
-  const raw = value == null ? "" : String(value);
-  return `"${raw.replace(/"/g, '""')}"`;
+const METRICS = [
+  { key: "online_seconds", label: "Conectado", color: "var(--status-online)" },
+  { key: "call_seconds", label: "Em atendimento", color: "var(--status-call)" },
+  { key: "idle_seconds", label: "Ocioso", color: "var(--status-idle)" },
+] as const;
+type TimeMetric = (typeof METRICS)[number]["key"];
+
+function isHourly(points: AnalyticsDashboard["timeseries"]) {
+  return points.length > 1 && Date.parse(points[1].bucket_start) - Date.parse(points[0].bucket_start) < 86_400_000;
 }
 
-function downloadCsv(data: AnalyticsDashboard) {
-  const lines: string[] = [];
-  lines.push("Resumo");
-  lines.push(["Metrica", "Valor"].map(csvCell).join(","));
-  lines.push(["Operadores ativos", data.metrics.active_operators].map(csvCell).join(","));
-  lines.push(["Total de sessoes", data.metrics.total_sessions].map(csvCell).join(","));
-  lines.push(["Tempo online", formatSeconds(data.metrics.online_seconds)].map(csvCell).join(","));
-  lines.push(["Tempo ocioso", formatSeconds(data.metrics.idle_seconds)].map(csvCell).join(","));
-  lines.push(["Tempo em atendimento", formatSeconds(data.metrics.call_seconds)].map(csvCell).join(","));
-  lines.push(["Ligacoes atendidas", data.metrics.answered_calls].map(csvCell).join(","));
-  lines.push(["Taxa resposta desafios", formatPercent(data.metrics.challenge_response_rate)].map(csvCell).join(","));
-  lines.push(["Taxa acerto desafios", formatPercent(data.metrics.challenge_accuracy_rate)].map(csvCell).join(","));
-  lines.push("");
-
-  lines.push("Condominios");
-  lines.push([
-    "Condominio",
-    "Operadores ativos",
-    "Sessoes",
-    "Tempo online",
-    "Tempo ocioso",
-    "Tempo atendimento",
-    "Desafios respondidos",
-    "Taxa acerto",
-  ].map(csvCell).join(","));
-  for (const row of data.condominiums) {
-    lines.push([
-      row.unit_name,
-      row.active_operators,
-      row.sessions,
-      formatSeconds(row.online_seconds),
-      formatSeconds(row.idle_seconds),
-      formatSeconds(row.call_seconds),
-      row.challenges_answered,
-      formatPercent(row.challenge_accuracy_rate),
-    ].map(csvCell).join(","));
-  }
-  lines.push("");
-
-  lines.push("Ranking");
-  lines.push([
-    "Operador",
-    "Condominio",
-    "Desafios",
-    "Acertos",
-    "Aproveitamento",
-    "Ultimo desafio",
-  ].map(csvCell).join(","));
-  for (const row of data.ranking.rows) {
-    lines.push([
-      row.operator_name,
-      unitLabel({ name: row.unit_name, city: row.unit_city, state: row.unit_state, code: row.unit_code }),
-      row.challenges_answered,
-      row.challenges_correct,
-      formatPercent(row.challenge_accuracy_rate),
-      formatDateTime(row.last_challenge_at),
-    ].map(csvCell).join(","));
-  }
-  lines.push("");
-
-  lines.push("Pontos de atencao - ociosidade");
-  lines.push(["Operador", "Condominio", "Tempo ocioso", "Entradas em ociosidade", "Ultima ociosidade"].map(csvCell).join(","));
-  for (const row of data.attention_ranking.idle) {
-    lines.push([
-      row.operator_name,
-      unitLabel({ name: row.unit_name, city: row.unit_city, state: row.unit_state, code: row.unit_code }),
-      formatSeconds(row.idle_seconds),
-      row.idle_events,
-      formatDateTime(row.last_idle_at),
-    ].map(csvCell).join(","));
-  }
-  lines.push("");
-
-  lines.push("Pontos de atencao - bloqueios");
-  lines.push(["Operador", "Condominio", "Bloqueios", "Tempo bloqueado", "Ultimo bloqueio"].map(csvCell).join(","));
-  for (const row of data.attention_ranking.blocked) {
-    lines.push([
-      row.operator_name,
-      unitLabel({ name: row.unit_name, city: row.unit_city, state: row.unit_state, code: row.unit_code }),
-      row.block_count,
-      formatSeconds(row.blocked_seconds),
-      formatDateTime(row.last_block_at),
-    ].map(csvCell).join(","));
-  }
-
-  const blob = new Blob([lines.join("\n")], { type: "text/csv;charset=utf-8" });
-  const url = URL.createObjectURL(blob);
-  const anchor = document.createElement("a");
-  anchor.href = url;
-  anchor.download = `ptm-analytics-${new Date().toISOString().slice(0, 10)}.csv`;
-  anchor.click();
-  URL.revokeObjectURL(url);
+function rowUnit(row: { unit_name: string | null; unit_city?: string | null; unit_state?: string | null; unit_code?: string | null }) {
+  return unitLabel({ name: row.unit_name, city: row.unit_city, state: row.unit_state, code: row.unit_code });
 }
 
-function MetricCard({
-  icon,
-  label,
-  value,
-  hint,
-  loading,
-}: {
-  icon: ReactNode;
-  label: string;
-  value: ReactNode;
-  hint?: string;
-  loading?: boolean;
-}) {
-  return (
-    <Card className="flex min-h-[94px] items-center gap-3.5 border-border/80 p-3.5 shadow-sm">
-      <div className="flex shrink-0 items-center justify-between gap-3">
-        <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-primary/10 text-primary">
-          {icon}
-        </div>
-      </div>
-      <div className="min-w-0 space-y-0.5">
-        <p className="truncate text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">{label}</p>
-        {loading ? (
-          <Skeleton className="h-8 w-24" />
-        ) : (
-          <p className="truncate font-display text-[21px] font-semibold text-foreground">{value}</p>
-        )}
-        {hint && <p className="truncate text-xs text-muted-foreground">{hint}</p>}
-      </div>
-    </Card>
-  );
-}
-
-function CardsSkeleton() {
-  return (
-    <>
-      {Array.from({ length: 8 }).map((_, i) => (
-        <MetricCard key={i} icon={<Loader2 className="h-5 w-5" />} label="Carregando" value="" loading />
-      ))}
-    </>
-  );
+function exportReport(data: AnalyticsDashboard) {
+  const hourly = isHourly(data.timeseries);
+  downloadCsvLines(`relatorio-porter-music-${todayInput()}`, [
+    csvLine(["Resumo"]),
+    csvLine(["Métrica", "Valor"]),
+    ...metricCards(data.metrics).map((metric) => csvLine([metric.label, metric.value])),
+    "",
+    csvLine(["Tempo por período"]),
+    csvLine(["Período", "Sessões", ...METRICS.map((metric) => metric.label)]),
+    ...data.timeseries.map((point) => csvLine([formatBucket(point.bucket_start, hourly), point.sessions, ...METRICS.map((metric) => formatSeconds(point[metric.key]))])),
+    "",
+    csvLine(["Condomínios"]),
+    csvLine(["Condomínio", "Operadores ativos", "Sessões", "Tempo conectado", "Tempo ocioso", "Tempo em atendimento", "Desafios respondidos", "Taxa de acerto"]),
+    ...data.condominiums.map((row) => csvLine([row.unit_name, row.active_operators, row.sessions, formatSeconds(row.online_seconds), formatSeconds(row.idle_seconds), formatSeconds(row.call_seconds), row.challenges_answered, formatPercent(row.challenge_accuracy_rate)])),
+    "",
+    csvLine(["Melhores em desafios"]),
+    csvLine(["Operador", "Condomínio", "Respondidos", "Acertos", "Aproveitamento", "Último desafio"]),
+    ...data.ranking.rows.map((row) => csvLine([row.operator_name, rowUnit(row), row.challenges_answered, row.challenges_correct, formatPercent(row.challenge_accuracy_rate), formatDateTime(row.last_challenge_at)])),
+    "",
+    csvLine(["Mais ociosos"]),
+    csvLine(["Operador", "Condomínio", "Tempo ocioso", "Desafios não respondidos a tempo", "Última vez"]),
+    ...data.attention_ranking.idle.map((row) => csvLine([row.operator_name, rowUnit(row), formatSeconds(row.idle_seconds), row.idle_events, formatDateTime(row.last_idle_at)])),
+    "",
+    csvLine(["Mais bloqueados"]),
+    csvLine(["Operador", "Condomínio", "Bloqueios", "Tempo bloqueado", "Último bloqueio"]),
+    ...data.attention_ranking.blocked.map((row) => csvLine([row.operator_name, rowUnit(row), row.block_count, formatSeconds(row.blocked_seconds), formatDateTime(row.last_block_at)])),
+  ]);
 }
 
 function metricCards(metrics: AnalyticsMetrics) {
   return [
+    { label: "Operadores que trabalharam", value: metrics.active_operators },
+    { label: "Sessões", value: metrics.total_sessions.toLocaleString("pt-BR") },
+    { label: "Tempo conectado", value: formatSeconds(metrics.online_seconds) },
+    { label: "Tempo em atendimento", value: formatSeconds(metrics.call_seconds) },
+    { label: "Ligações atendidas", value: metrics.answered_calls.toLocaleString("pt-BR") },
+    { label: "Tempo ocioso", value: formatSeconds(metrics.idle_seconds) },
     {
-      icon: <Users className="h-5 w-5" />,
-      label: "Operadores ativos",
-      value: metrics.active_operators,
-      hint: "Total no período filtrado",
-    },
-    {
-      icon: <Activity className="h-5 w-5" />,
-      label: "Total de sessões",
-      value: metrics.total_sessions,
-      hint: "Total no período filtrado",
-    },
-    {
-      icon: <Clock3 className="h-5 w-5" />,
-      label: "Tempo total online",
-      value: formatSeconds(metrics.online_seconds),
-      hint: "Total no período filtrado",
-    },
-    {
-      icon: <AlertCircle className="h-5 w-5" />,
-      label: "Tempo ocioso",
-      value: formatSeconds(metrics.idle_seconds),
-      hint: "Total no período filtrado",
-    },
-    {
-      icon: <Phone className="h-5 w-5" />,
-      label: "Tempo em atendimento",
-      value: formatSeconds(metrics.call_seconds),
-      hint: "Total no período filtrado",
-    },
-    {
-      icon: <PhoneIncoming className="h-5 w-5" />,
-      label: "Ligações atendidas",
-      value: metrics.answered_calls,
-      hint: "Total no período filtrado",
-    },
-    {
-      icon: <ShieldCheck className="h-5 w-5" />,
       label: "Desafios respondidos",
       value: formatPercent(metrics.challenge_response_rate),
-      hint: metrics.challenges_received ? `${metrics.challenges_answered}/${metrics.challenges_received} respondidos` : "Sem desafios no período",
+      hint: metrics.challenges_received ? `${metrics.challenges_answered} de ${metrics.challenges_received}` : "Nenhum desafio no período",
     },
     {
-      icon: <Trophy className="h-5 w-5" />,
-      label: "Aproveitamento",
+      label: "Acertos nos desafios",
       value: formatPercent(metrics.challenge_accuracy_rate),
-      hint: metrics.challenges_answered ? "Sobre desafios respondidos" : "Sem respostas no período",
+      hint: metrics.challenges_answered ? "Entre os respondidos" : "Nenhuma resposta no período",
     },
   ];
 }
 
+function TimeChart({ points }: { points: AnalyticsDashboard["timeseries"] }) {
+  const [metricKey, setMetricKey] = useState<TimeMetric>("online_seconds");
+  const metric = METRICS.find((item) => item.key === metricKey) ?? METRICS[0];
+  const hourly = isHourly(points);
+  const chartData = points.map((point) => ({ label: formatBucket(point.bucket_start, hourly), hours: point[metricKey] / 3600 }));
+  const empty = chartData.every((point) => point.hours === 0);
+
+  return (
+    <section className="min-w-0" aria-labelledby="tempo-titulo">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h2 id="tempo-titulo" className="text-lg font-semibold text-foreground">Horas por {hourly ? "hora" : "dia"}</h2>
+        <div className="flex gap-1" role="group" aria-label="Escolher o tempo do gráfico">
+          {METRICS.map((item) => (
+            <Button key={item.key} size="sm" variant={item.key === metricKey ? "secondary" : "ghost"} aria-pressed={item.key === metricKey} onClick={() => setMetricKey(item.key)}>
+              {item.label}
+            </Button>
+          ))}
+        </div>
+      </div>
+      {empty ? (
+        <p className="flex h-[280px] items-center justify-center text-sm text-muted-foreground">Nenhum tempo registrado com esses filtros.</p>
+      ) : (
+        <div className="mt-4 h-[280px]">
+          <ResponsiveContainer width="100%" height="100%">
+            <BarChart data={chartData} margin={{ left: 0, right: 0, top: 8, bottom: 0 }} barCategoryGap={2}>
+              <CartesianGrid vertical={false} stroke="var(--border)" />
+              <XAxis dataKey="label" tick={{ fontSize: 12, fill: "var(--muted-foreground)" }} tickLine={false} axisLine={{ stroke: "var(--input)" }} minTickGap={24} />
+              <YAxis width={44} tick={{ fontSize: 12, fill: "var(--muted-foreground)" }} tickLine={false} axisLine={false} tickFormatter={(value) => `${Number(value).toLocaleString("pt-BR")} h`} />
+              <Tooltip
+                cursor={{ fill: "var(--muted)" }}
+                contentStyle={{ borderRadius: 8, border: "1px solid var(--border)", fontSize: 13, boxShadow: "none" }}
+                itemStyle={{ color: "var(--foreground)" }}
+                formatter={(value) => [formatSeconds(Number(value) * 3600), metric.label]}
+              />
+              <Bar dataKey="hours" name={metric.label} fill={metric.color} radius={[4, 4, 0, 0]} maxBarSize={24} isAnimationActive={false} />
+            </BarChart>
+          </ResponsiveContainer>
+        </div>
+      )}
+    </section>
+  );
+}
+
+/** Tabela de ranking do relatório: primeira coluna é o nome, as demais são números. */
+function ReportTable({ columns, rows }: { columns: string[]; rows: Array<{ id: string; cells: ReactNode[] }> }) {
+  return (
+    <div className="overflow-x-auto">
+      <table className="w-full min-w-[640px] text-sm">
+        <thead>
+          <tr className="border-b border-border text-left text-muted-foreground">
+            {columns.map((column) => <th key={column} scope="col" className="py-2 pr-4 font-normal">{column}</th>)}
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((row) => (
+            <tr key={row.id} className="border-b border-border last:border-0">
+              {row.cells.map((cell, index) => (
+                <td key={columns[index]} className={index === 0 ? "py-2.5 pr-4 font-medium text-foreground" : "py-2.5 pr-4 text-foreground"}>{cell}</td>
+              ))}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function ReportSection({ title, description, action, children }: { title: string; description: string; action?: ReactNode; children: ReactNode }) {
+  return (
+    <section className="mt-10">
+      <div className="mb-2 flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <h2 className="text-lg font-semibold text-foreground">{title}</h2>
+          <p className="text-sm text-muted-foreground">{description}</p>
+        </div>
+        {action}
+      </div>
+      {children}
+    </section>
+  );
+}
+
 export function AnalyticsPage() {
   const queryClient = useQueryClient();
+  const patchFilters = useUrlFilterPatch();
   const [period, setPeriod] = useUrlFilterState<PeriodPreset>("period", "7d", ["7d", "30d", "90d", "custom"]);
   const [customFrom, setCustomFrom] = useUrlFilterState("from", todayInput());
   const [customTo, setCustomTo] = useUrlFilterState("to", todayInput());
-  const [unitId, setUnitId] = useUrlFilterState("unit", "all");
+  const [unitId] = useUrlFilterState("unit", "all");
   const [operatorId, setOperatorId] = useUrlFilterState("operator", "all");
   const [shift, setShift] = useUrlFilterState<ShiftFilter>("shift", "all");
   const [attentionMode, setAttentionMode] = useState<"idle" | "blocked">("idle");
@@ -316,13 +246,6 @@ export function AnalyticsPage() {
   });
 
   const data = query.data;
-  const chartData = (data?.timeseries ?? []).map((point) => ({
-    label: formatBucket(point.bucket_start),
-    idle: Number((point.idle_seconds / 3600).toFixed(2)),
-  }));
-  const statusData = data?.status_breakdown ?? [];
-  const totalVisibleOperators = statusData.reduce((total, item) => total + item.count, 0);
-  const statusColors: Record<string, string> = { active: "var(--chart-success)", in_call: "var(--chart-challenges)", idle: "var(--chart-warning)", offline: "#94a3b8" };
   const hasAnyOperationalData = Boolean(
     data &&
       (data.metrics.total_sessions > 0 ||
@@ -330,8 +253,6 @@ export function AnalyticsPage() {
         data.condominiums.some((row) => row.sessions > 0) ||
         data.ranking.rows.some((row) => row.challenges_answered > 0)),
   );
-  const unavailableSources = data?.sources.filter((source) => !source.available) ?? [];
-
   const units = data?.filter_options.units ?? [];
   const operators = data?.filter_options.operators.filter((op) => unitId === "all" || op.unit_id === unitId) ?? [];
   const shifts = data?.filter_options.shifts ?? [];
@@ -349,21 +270,33 @@ export function AnalyticsPage() {
       .slice(0, TOP_LIST_LIMIT);
   }, [data?.condominiums]);
   const operatorRankingDescription =
-    unitId === "all"
-      ? "Top 5 por aproveitamento nos desafios; em empate, vence quem respondeu mais."
-      : `Top 5 de ${selectedUnitName ?? "condomínio selecionado"} por aproveitamento nos desafios.`;
+    `Os cinco maiores aproveitamentos${unitId === "all" ? "" : ` em ${selectedUnitName ?? "condomínio selecionado"}`}. No empate, vence quem respondeu mais.`;
   const attentionRows = data?.attention_ranking[attentionMode] ?? [];
 
   return (
     <>
       <PageHeader
-        title="Analytics"
-        description="Painel operacional com métricas reais de sessões, presença, desafios e status dos Operadores."
+        title="Relatórios"
+        description={
+          data?.statistics_reset_at
+            ? `Sessões, atendimentos e desafios do período. Contagem iniciada em ${formatDateTime(data.statistics_reset_at)}.`
+            : "Sessões, atendimentos e desafios do período. O tempo conectado conta só até o último sinal do app."
+        }
         action={
-          <Button variant="outline" size="sm" disabled={resetMutation.isPending} onClick={() => setResetOpen(true)}>
-            {resetMutation.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <RotateCcw className="h-4 w-4" />}
-            Zerar estatísticas
-          </Button>
+          <>
+            <Button variant="ghost" size="sm" disabled={resetMutation.isPending} onClick={() => setResetOpen(true)}>
+              {resetMutation.isPending ? <Loader2 className="animate-spin" /> : <RotateCcw />}
+              Zerar estatísticas
+            </Button>
+            <Button variant="outline" size="sm" onClick={() => query.refetch()} disabled={query.isFetching}>
+              <RotateCw className={cn(query.isFetching && "animate-spin")} />
+              Atualizar
+            </Button>
+            <Button size="sm" onClick={() => data && exportReport(data)} disabled={!data || query.isFetching}>
+              <Download />
+              Exportar CSV
+            </Button>
+          </>
         }
       />
 
@@ -411,13 +344,8 @@ export function AnalyticsPage() {
         </DialogContent>
       </Dialog>
 
-      <Card className="sticky top-3 z-20 mb-5 border-border/80 bg-card/95 p-3.5 shadow-sm backdrop-blur-sm">
-        <div className="grid gap-3 lg:grid-cols-[160px_minmax(0,1fr)]">
-          <div>
-            <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Filtros globais</p>
-            <p className="mt-1 text-sm text-muted-foreground">Todos os cards e tabelas usam estes filtros.</p>
-          </div>
-          <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-5">
+      <div className="z-20 mb-6 border-b border-border bg-card py-3 sm:sticky sm:top-0">
+          <div className="grid gap-2.5 sm:grid-cols-2 xl:grid-cols-4">
             <PeriodFilter
               value={period}
               customFrom={customFrom}
@@ -427,7 +355,11 @@ export function AnalyticsPage() {
               onCustomToChange={setCustomTo}
             />
 
-            <Select value={unitId} onValueChange={setUnitId}>
+            <Select
+              value={unitId}
+              // Trocar de condomínio desfaz um Operador que não pertence a ele, senão tudo aparecia zerado.
+              onValueChange={(value) => patchFilters({ unit: value === "all" ? null : value, operator: null })}
+            >
               <SelectTrigger className="h-10 rounded-lg">
                 <SelectValue placeholder="Condomínio" />
               </SelectTrigger>
@@ -475,281 +407,105 @@ export function AnalyticsPage() {
               </SelectContent>
             </Select>
           </div>
-        </div>
-      </Card>
+      </div>
 
       {query.isError ? (
-        <Card className="shadow-sm">
-          <ErrorState
-            title="Não foi possível carregar o Analytics."
-            description={(query.error as Error)?.message}
-            action={<RetryButton onClick={() => query.refetch()} disabled={query.isFetching} />}
-          />
-        </Card>
+        <ErrorState
+          title="Não foi possível carregar os relatórios."
+          description={errorMessage(query.error)}
+          action={<RetryButton onClick={() => query.refetch()} disabled={query.isFetching} />}
+        />
+      ) : query.isLoading || !data ? (
+        <ReportSkeleton />
       ) : (
-        <>
-          {unavailableSources.length > 0 && (
-            <div className="mb-5 rounded-lg border border-warning/30 bg-warning/10 px-4 py-3 text-sm text-foreground">
-              Algumas métricas foram omitidas por falta de origem real no banco:{" "}
-              {unavailableSources.map((source) => source.label).join(", ")}.
-            </div>
+        <div className={cn(query.isPlaceholderData && "opacity-60")} aria-busy={query.isFetching}>
+          <div className="mb-8 grid grid-cols-2 gap-3 xl:grid-cols-4">
+            {metricCards(data.metrics).map((card) => <StatCard key={card.label} label={card.label} value={card.value} hint={card.hint} />)}
+          </div>
+
+          {!hasAnyOperationalData && (
+            <EmptyState
+              icon={<BarChart3 className="h-6 w-6" />}
+              title="Ninguém trabalhou nesse período."
+              description="Escolha um período maior ou limpe os filtros de condomínio, operador e turno."
+            />
           )}
 
-          <div className="mb-5 grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
-            {query.isLoading || !data ? (
-              <CardsSkeleton />
+          <div className="grid gap-10 xl:grid-cols-[minmax(0,1.9fr)_minmax(280px,1fr)]">
+            <TimeChart points={data.timeseries} />
+            <section aria-labelledby="status-titulo">
+              <h2 id="status-titulo" className="mb-4 text-lg font-semibold text-foreground">Agora</h2>
+              <StatusBreakdown items={data.status_breakdown} />
+            </section>
+          </div>
+
+          <ReportSection title="Condomínios com mais uso" description="Os cinco com mais sessões e tempo conectado.">
+            {topCondominiums.length === 0 ? (
+              <p className="py-6 text-sm text-muted-foreground">Nenhum condomínio com dados nesses filtros.</p>
             ) : (
-              metricCards(data.metrics).map((card) => (
-                <MetricCard
-                  key={card.label}
-                  icon={card.icon}
-                  label={card.label}
-                  value={card.value}
-                  hint={card.hint}
-                />
-              ))
-            )}
-          </div>
-
-          <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
-            <div className="text-sm text-muted-foreground">
-              {query.isFetching && !query.isLoading
-                ? "Atualizando dados..."
-                : data?.statistics_reset_at
-                  ? `Estatísticas contadas desde ${formatDateTime(data.statistics_reset_at)}.`
-                  : "Dados agregados diretamente do Supabase."}
-            </div>
-            <div className="flex gap-2">
-              <Button variant="outline" onClick={() => query.refetch()} disabled={query.isFetching}>
-                <RotateCcw className="h-4 w-4" />
-                Tentar novamente
-              </Button>
-              <Button onClick={() => data && downloadCsv(data)} disabled={!data || query.isLoading}>
-                <Download className="h-4 w-4" />
-                Exportar CSV
-              </Button>
-            </div>
-          </div>
-
-          {!query.isLoading && data && !hasAnyOperationalData && (
-            <Card className="mb-5 shadow-sm">
-              <EmptyState
-                icon={<BarChart3 className="h-6 w-6" />}
-                title="Nenhum dado operacional no período."
-                description="Os contratos existem, mas os filtros atuais não retornaram sessões, status ou desafios reais."
+              <ReportTable
+                columns={["Condomínio", "Operadores", "Sessões", "Conectado", "Ocioso", "Em atendimento", "Desafios respondidos", "Acertos"]}
+                rows={topCondominiums.map((row) => ({
+                  id: row.unit_id,
+                  cells: [row.unit_name, row.active_operators, row.sessions, formatSeconds(row.online_seconds), formatSeconds(row.idle_seconds), formatSeconds(row.call_seconds), row.challenges_answered, formatPercent(row.challenge_accuracy_rate)],
+                }))}
               />
-            </Card>
-          )}
-
-          <div className="grid gap-5 xl:grid-cols-[minmax(0,1.7fr)_minmax(320px,0.8fr)]">
-            <Card className="p-5 shadow-sm">
-              <div className="mb-4 flex items-start justify-between gap-3">
-                <div>
-                  <h2 className="font-display text-lg font-semibold text-foreground">Ociosidade operacional</h2>
-                  <p className="text-sm text-muted-foreground">Tempo ocioso por intervalo do período filtrado.</p>
-                </div>
-              </div>
-              {query.isLoading ? (
-                <Skeleton className="h-[320px] w-full" />
-              ) : chartData.length === 0 ? (
-                <EmptyState title="Sem ociosidade registrada." description="Não há histórico operacional real para montar o gráfico neste período." />
-              ) : (
-                <div className="h-[320px]">
-                  <ResponsiveContainer width="100%" height="100%">
-                    <AreaChart data={chartData} margin={{ left: 0, right: 8, top: 8, bottom: 0 }}>
-                      <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" />
-                      <XAxis dataKey="label" tick={{ fontSize: 12 }} />
-                      <YAxis tick={{ fontSize: 12 }} tickFormatter={(value) => `${value}h`} />
-                      <Tooltip
-                        formatter={(value) => [formatSeconds(Number(value) * 3600), "Tempo ocioso"]}
-                      />
-                      <Area
-                        type="monotone"
-                        dataKey="idle"
-                        name="Tempo ocioso"
-                        stroke="var(--chart-warning)"
-                        fill="var(--chart-warning)"
-                        fillOpacity={0.18}
-                        strokeWidth={2}
-                        dot={{ r: 4 }}
-                      />
-                    </AreaChart>
-                  </ResponsiveContainer>
-                </div>
-              )}
-            </Card>
-
-            <Card className="p-5 shadow-sm">
-              <h2 className="font-display text-lg font-semibold text-foreground">Status operacional <span className="font-normal text-muted-foreground">(agora)</span></h2>
-              <p className="mb-4 text-sm text-muted-foreground">Distribuição atual dos Operadores visíveis.</p>
-              {query.isLoading ? (
-                <Skeleton className="h-[320px] w-full" />
-              ) : statusData.length === 0 ? (
-                <EmptyState title="Sem status atual." description="A fonte operator_states ainda não retornou dados para os filtros." />
-              ) : (
-                <div className="h-[320px]">
-                  <div className="relative h-[190px] w-full"><ResponsiveContainer width="100%" height="100%"><PieChart><Pie data={statusData} dataKey="count" nameKey="label" innerRadius={62} outerRadius={90} paddingAngle={1} strokeWidth={0}>{statusData.map((item) => <Cell key={item.status} fill={statusColors[item.status] ?? "#94a3b8"} />)}</Pie><Tooltip /></PieChart></ResponsiveContainer><div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center"><strong className="text-3xl">{totalVisibleOperators}</strong><span className="text-xs text-muted-foreground">Total online</span></div></div>
-                  <div className="grid w-full grid-cols-2 gap-2 text-sm">{statusData.map((item) => <div key={item.status} className="flex items-center gap-2"><span className="h-3 w-3 rounded-full" style={{ backgroundColor: statusColors[item.status] ?? "#94a3b8" }} /><span className="flex-1">{item.label}</span><span>{item.count}</span><span className="text-muted-foreground">{totalVisibleOperators ? Math.round(item.count / totalVisibleOperators * 100) : 0}%</span></div>)}</div>
-                </div>
-              )}
-            </Card>
-          </div>
-
-          <Card className="mt-5 p-5 shadow-sm">
-            <h2 className="font-display text-lg font-semibold text-foreground">Top 5 condomínios</h2>
-            <p className="mb-4 text-sm text-muted-foreground">Ordenado por sessões e tempo online dentro dos filtros atuais.</p>
-            {query.isLoading ? (
-              <TableSkeleton columns={8} />
-            ) : topCondominiums.length === 0 ? (
-              <EmptyState title="Nenhum condomínio com dados." description="Ajuste os filtros ou aguarde registros operacionais reais." />
-            ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full min-w-[980px] text-sm">
-                  <thead className="text-left text-xs uppercase tracking-wide text-muted-foreground">
-                    <tr className="border-b">
-                      <th className="py-3 pr-4">Condomínio</th>
-                      <th className="py-3 pr-4">Operadores ativos</th>
-                      <th className="py-3 pr-4">Sessões</th>
-                      <th className="py-3 pr-4">Online</th>
-                      <th className="py-3 pr-4">Ocioso</th>
-                      <th className="py-3 pr-4">Atendimento</th>
-                      <th className="py-3 pr-4">Desafios respondidos</th>
-                      <th className="py-3 pr-4">Taxa acerto</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {topCondominiums.map((row) => (
-                      <tr key={row.unit_id} className="border-b last:border-0">
-                        <td className="py-3 pr-4 font-medium">{row.unit_name}</td>
-                        <td className="py-3 pr-4">{row.active_operators}</td>
-                        <td className="py-3 pr-4">{row.sessions}</td>
-                        <td className="py-3 pr-4">{formatSeconds(row.online_seconds)}</td>
-                        <td className="py-3 pr-4">{formatSeconds(row.idle_seconds)}</td>
-                        <td className="py-3 pr-4">{formatSeconds(row.call_seconds)}</td>
-                        <td className="py-3 pr-4">{row.challenges_answered}</td>
-                        <td className="py-3 pr-4">{formatPercent(row.challenge_accuracy_rate)}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
             )}
-          </Card>
+          </ReportSection>
 
-          <Card className="mt-5 p-5 shadow-sm">
-            <h2 className="font-display text-lg font-semibold text-foreground">Melhores em desafios</h2>
-            <p className="mb-4 text-sm text-muted-foreground">{operatorRankingDescription}</p>
-            {query.isLoading ? (
-              <TableSkeleton columns={6} />
-            ) : data?.ranking.rows.length === 0 ? (
-              <EmptyState title="Nenhum resultado no ranking." description="Ainda não há desafios respondidos dentro dos filtros aplicados." />
+          <ReportSection title="Melhores em desafios" description={operatorRankingDescription}>
+            {data.ranking.rows.length === 0 ? (
+              <p className="py-6 text-sm text-muted-foreground">Nenhum desafio respondido nesses filtros.</p>
             ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full min-w-[760px] text-sm">
-                  <thead className="text-left text-xs uppercase tracking-wide text-muted-foreground">
-                    <tr className="border-b">
-                      <th className="py-3 pr-4">Operador</th>
-                      <th className="py-3 pr-4">Condomínio</th>
-                      <th className="py-3 pr-4">Desafios</th>
-                      <th className="py-3 pr-4">Acertos</th>
-                      <th className="py-3 pr-4">Aproveitamento</th>
-                      <th className="py-3 pr-4">Último desafio</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {data?.ranking.rows.map((row) => (
-                      <tr key={row.operator_id} className="border-b last:border-0">
-                        <td className="py-3 pr-4 font-medium">{row.operator_name}</td>
-                        <td className="py-3 pr-4">{unitLabel({ name: row.unit_name, city: row.unit_city, state: row.unit_state, code: row.unit_code })}</td>
-                        <td className="py-3 pr-4">{row.challenges_answered}</td>
-                        <td className="py-3 pr-4">{row.challenges_correct}</td>
-                        <td className="py-3 pr-4">{formatPercent(row.challenge_accuracy_rate)}</td>
-                        <td className="py-3 pr-4">{formatDateTime(row.last_challenge_at)}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </Card>
-
-          <Card className="mt-5 p-5 shadow-sm">
-            <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-              <div>
-                <h2 className="font-display text-lg font-semibold text-foreground">Top 5 — Pontos de atenção</h2>
-                <p className="text-sm text-muted-foreground">
-                  {attentionMode === "idle"
-                    ? "Operadores com mais tempo total em ociosidade dentro dos filtros."
-                    : "Operadores que mais receberam bloqueios dentro dos filtros."}
-                </p>
-              </div>
-              <div className="flex gap-2" aria-label="Alternar ranking de atenção">
-                <Button
-                  size="sm"
-                  variant={attentionMode === "idle" ? "default" : "outline"}
-                  onClick={() => setAttentionMode("idle")}
-                >
-                  Mais ociosos
-                </Button>
-                <Button
-                  size="sm"
-                  variant={attentionMode === "blocked" ? "default" : "outline"}
-                  onClick={() => setAttentionMode("blocked")}
-                >
-                  Mais bloqueados
-                </Button>
-              </div>
-            </div>
-            {query.isLoading ? (
-              <TableSkeleton columns={5} />
-            ) : attentionRows.length === 0 ? (
-              <EmptyState
-                title={attentionMode === "idle" ? "Nenhuma ociosidade no período." : "Nenhum bloqueio no período."}
-                description="Não há ocorrências reais dentro dos filtros aplicados."
+              <ReportTable
+                columns={["Operador", "Condomínio", "Respondidos", "Acertos", "Aproveitamento", "Último desafio"]}
+                rows={data.ranking.rows.map((row) => ({
+                  id: row.operator_id,
+                  cells: [row.operator_name, rowUnit(row), row.challenges_answered, row.challenges_correct, formatPercent(row.challenge_accuracy_rate), formatDateTime(row.last_challenge_at)],
+                }))}
               />
-            ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full min-w-[720px] text-sm">
-                  <thead className="text-left text-xs uppercase tracking-wide text-muted-foreground">
-                    <tr className="border-b">
-                      <th className="py-3 pr-4">Operador</th>
-                      <th className="py-3 pr-4">Condomínio</th>
-                      <th className="py-3 pr-4">{attentionMode === "idle" ? "Tempo ocioso" : "Bloqueios"}</th>
-                      <th className="py-3 pr-4">{attentionMode === "idle" ? "Ocorrências" : "Tempo bloqueado"}</th>
-                      <th className="py-3 pr-4">Última ocorrência</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {attentionRows.map((row) => (
-                      <tr key={row.operator_id} className="border-b last:border-0">
-                        <td className="py-3 pr-4 font-medium">{row.operator_name}</td>
-                        <td className="py-3 pr-4">{unitLabel({ name: row.unit_name, city: row.unit_city, state: row.unit_state, code: row.unit_code })}</td>
-                        <td className="py-3 pr-4">{attentionMode === "idle" ? formatSeconds(row.idle_seconds) : row.block_count}</td>
-                        <td className="py-3 pr-4">{attentionMode === "idle" ? row.idle_events : formatSeconds(row.blocked_seconds)}</td>
-                        <td className="py-3 pr-4">{formatDateTime(attentionMode === "idle" ? row.last_idle_at : row.last_block_at)}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
             )}
-          </Card>
-        </>
+          </ReportSection>
+
+          <ReportSection
+            title="Pontos de atenção"
+            description={attentionMode === "idle" ? "Quem somou mais tempo ocioso." : "Quem recebeu mais bloqueios."}
+            action={
+              <div className="flex gap-1" role="group" aria-label="Alternar ranking de atenção">
+                <Button size="sm" variant={attentionMode === "idle" ? "secondary" : "ghost"} aria-pressed={attentionMode === "idle"} onClick={() => setAttentionMode("idle")}>Mais ociosos</Button>
+                <Button size="sm" variant={attentionMode === "blocked" ? "secondary" : "ghost"} aria-pressed={attentionMode === "blocked"} onClick={() => setAttentionMode("blocked")}>Mais bloqueados</Button>
+              </div>
+            }
+          >
+            {attentionRows.length === 0 ? (
+              <p className="py-6 text-sm text-muted-foreground">{attentionMode === "idle" ? "Ninguém ficou ocioso nesses filtros." : "Nenhum bloqueio nesses filtros."}</p>
+            ) : (
+              <ReportTable
+                columns={attentionMode === "idle"
+                  ? ["Operador", "Condomínio", "Tempo ocioso", "Desafios perdidos", "Última vez"]
+                  : ["Operador", "Condomínio", "Bloqueios", "Tempo bloqueado", "Última vez"]}
+                rows={attentionRows.map((row) => ({
+                  id: row.operator_id,
+                  cells: attentionMode === "idle"
+                    ? [row.operator_name, rowUnit(row), formatSeconds(row.idle_seconds), row.idle_events, formatDateTime(row.last_idle_at)]
+                    : [row.operator_name, rowUnit(row), row.block_count, formatSeconds(row.blocked_seconds), formatDateTime(row.last_block_at)],
+                }))}
+              />
+            )}
+          </ReportSection>
+        </div>
       )}
     </>
   );
 }
 
-function TableSkeleton({ columns }: { columns: number }) {
+function ReportSkeleton() {
   return (
-    <div className="space-y-3">
-      {Array.from({ length: 5 }).map((_, row) => (
-        <div key={row} className="grid gap-3" style={{ gridTemplateColumns: `repeat(${columns}, minmax(80px, 1fr))` }}>
-          {Array.from({ length: columns }).map((__, col) => (
-            <Skeleton key={col} className="h-8 w-full" />
-          ))}
-        </div>
-      ))}
+    <div aria-busy="true" aria-label="Carregando relatórios">
+      <div className="mb-8 grid grid-cols-2 gap-3 xl:grid-cols-4">
+        {Array.from({ length: 8 }).map((_, index) => <Skeleton key={index} className="h-[92px]" />)}
+      </div>
+      <Skeleton className="h-[320px]" />
     </div>
   );
 }

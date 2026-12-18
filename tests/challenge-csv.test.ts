@@ -52,3 +52,14 @@ test("rejeita cabeçalho diferente do modelo", () => {
   const result = parseChallengeCsv("titulo,pergunta,a,b,c,d,resposta\nTeste,Pergunta,A,B,C,D,A");
   assert.match(result.fileErrors[0] ?? "", /Cabeçalho inválido/);
 });
+
+test("aceita a planilha salva pelo Excel em português, com ponto e vírgula", () => {
+  const result = parseChallengeCsv([
+    HEADER.replaceAll(",", ";"),
+    'Portaria;"Sim, qual ramal?";2010;2020;2030;2040;A',
+  ].join("\r\n"));
+
+  assert.deepEqual(result.fileErrors, []);
+  assert.equal(result.invalidCount, 0);
+  assert.equal(result.rows[0]?.prompt, "Sim, qual ramal?");
+});

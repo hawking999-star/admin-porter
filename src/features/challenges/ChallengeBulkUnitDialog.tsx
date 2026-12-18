@@ -48,7 +48,7 @@ export function ChallengeBulkUnitDialog({
             </Select>
           </label>
 
-          <div className="flex items-start gap-2 rounded-lg border border-blue-200 bg-blue-50 p-3 text-xs leading-relaxed text-blue-900 dark:border-blue-900/60 dark:bg-blue-950/30 dark:text-blue-100">
+          <div className="flex items-start gap-2 rounded-lg border border-primary/20 bg-accent p-3 text-xs leading-relaxed text-accent-foreground">
             <Building2 className="mt-0.5 h-4 w-4 shrink-0" />
             {target === "global"
               ? "Estes desafios passarão a valer para Operadores de todos os condomínios."

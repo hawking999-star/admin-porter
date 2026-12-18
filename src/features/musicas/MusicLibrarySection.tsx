@@ -202,7 +202,7 @@ export function MiniMetric({
 }) {
   return (
     <div className="rounded-md border border-border bg-muted/30 px-2.5 py-2">
-      <p className="truncate text-[10px] font-medium uppercase tracking-wide text-muted-foreground">{label}</p>
+      <p className="truncate text-[10px] font-medium text-muted-foreground">{label}</p>
       <p
         className={cn(
           "truncate text-sm font-semibold",

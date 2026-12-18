@@ -1,4 +1,5 @@
 import { supabase } from "@/lib/supabase";
+import { noteServerTime } from "@/lib/server-clock";
 
 export type HealthState = "healthy" | "degraded" | "offline" | "stalled" | "unknown";
 
@@ -59,6 +60,7 @@ export type EntityHistoryRow = {
 export async function getOperationalHealth(): Promise<OperationalHealth> {
   const { data, error } = await supabase.rpc("admin_integration_status");
   if (error) throw error;
+  noteServerTime((data as OperationalHealth | null)?.generated_at);
   return data as OperationalHealth;
 }
 

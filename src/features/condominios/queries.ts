@@ -54,12 +54,12 @@ export function timezoneLabel(tz: string | null | undefined): string {
     case "America/Cuiaba":
     case "America/Porto_Velho":
     case "America/Boa_Vista":
-      return "Amazonia (GMT-4)";
+      return "Amazônia (GMT-4)";
     case "America/Rio_Branco":
     case "America/Eirunepe":
       return "Acre (GMT-5)";
     default:
-      return "Brasilia (GMT-3)";
+      return "Brasília (GMT-3)";
   }
 }
 
@@ -75,7 +75,8 @@ export async function listUnits(filters: UnitFilters): Promise<PaginatedResult<U
   let query = supabase
     .from("units")
     .select("id, code, name, address, city, state, timezone, active, created_at", { count: "exact" })
-    .order("name");
+    .order("name")
+    .order("id");
 
   if (term) {
     const clean = term.replace(/[%,()]/g, "");

@@ -1,4 +1,8 @@
+import { actionLabel } from "@/features/auditoria/queries";
 import { supabase } from "@/lib/supabase";
+import { getOperationalHealth } from "@/lib/operational";
+import { resolvePresence, type OfflineReason } from "@/lib/presence";
+import { hasServerTime, serverNow } from "@/lib/server-clock";
 import { unitLabel } from "@/lib/unit-label";
 import {
   buildSessionActivityItems,
@@ -25,7 +29,7 @@ function startOfTodayISO(): string {
 /** Minutos decorridos desde um ISO (ou null se sem data). */
 export function minutesSince(iso: string | null): number | null {
   if (!iso) return null;
-  return Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / 60_000));
+  return Math.max(0, Math.floor((serverNow() - new Date(iso).getTime()) / 60_000));
 }
 
 /** "há 48 min", "há 1h", "há 2h", "há 3d". */
@@ -87,26 +91,6 @@ export function statusLabel(s: string): string {
   return STATUS_LABELS[s] ?? s;
 }
 
-/** Ponto/ícone (texto) por status — tokens semânticos do design system. */
-export const STATUS_DOT: Record<string, string> = {
-  active: "text-success",
-  in_call: "text-primary",
-  idle: "text-warning",
-  blocked: "text-destructive",
-  outside_shift: "text-muted-foreground",
-  offline: "text-muted-foreground/40",
-};
-
-/** Barra proporcional (fundo) por status. */
-export const STATUS_BAR: Record<string, string> = {
-  active: "bg-success",
-  in_call: "bg-primary",
-  idle: "bg-warning",
-  blocked: "bg-destructive",
-  outside_shift: "bg-muted-foreground/60",
-  offline: "bg-muted-foreground/25",
-};
-
 export type OperatorStatusRow = {
   operator_id: string;
   status: string;
@@ -119,43 +103,49 @@ export type OperatorStatusRow = {
   unit_state: string | null;
   unit_label: string | null;
   effective_at: string | null;
+  /** Último sinal de vida do app, e por que deixou de aparecer como online. */
+  last_signal_at: string | null;
+  offline_reason: OfflineReason | null;
   call_started_at: string | null;
   block_count_today: number;
 };
 
-export type StatusGroup = { status: string; label: string; count: number };
-
-export type OperatorStatesResult = {
-  groups: StatusGroup[];
-  rows: OperatorStatusRow[];
-  total: number;
-};
-
-export async function fetchOperatorStates(): Promise<OperatorStatesResult> {
-  const { data, error } = await supabase
-    .from("operator_states")
-    .select("operator_id, status, revision, effective_at, updated_at, call_started_at, operators(registered_name, username, unit_id, units(id, name, city, state))")
-    .order("effective_at", { ascending: false, nullsFirst: false })
-    .limit(100);
+export async function fetchOperatorStates(): Promise<OperatorStatusRow[]> {
+  const [{ data, error }] = await Promise.all([
+    supabase
+      .from("operator_states")
+      .select("operator_id, status, revision, effective_at, updated_at, call_started_at, operator_sessions(status, started_at, expires_at, last_heartbeat_at), operators!inner(registered_name, username, unit_id, active, units(id, name, city, state))")
+      .eq("operators.active", true)
+      .order("effective_at", { ascending: false, nullsFirst: false })
+      .limit(1000),
+    // A hora do servidor só precisa ser conhecida uma vez; depois se mantém sozinha.
+    hasServerTime() ? null : getOperationalHealth().catch(() => null),
+  ]);
   if (error) throw error;
 
-  const rows: OperatorStatusRow[] = (data ?? []).map((r: any) => ({
-    operator_id: r.operator_id,
-    status: r.status,
-    revision: Number(r.revision ?? 0),
-    registered_name: r.operators?.registered_name ?? "Operador",
-    username: r.operators?.username ?? null,
-    unit_id: r.operators?.unit_id ?? r.operators?.units?.id ?? null,
-    unit_name: r.operators?.units?.name ?? null,
-    unit_city: r.operators?.units?.city ?? null,
-    unit_state: r.operators?.units?.state ?? null,
-    unit_label: r.operators?.units?.name
-      ? unitLabel({ name: r.operators.units.name, city: r.operators.units.city, state: r.operators.units.state })
-      : null,
-    effective_at: r.effective_at ?? r.updated_at ?? null,
-    call_started_at: r.call_started_at ?? null,
-    block_count_today: 0,
-  }));
+  const now = serverNow();
+  const rows: OperatorStatusRow[] = (data ?? []).map((r: any) => {
+    const presence = resolvePresence(r.status, r.operator_sessions, now);
+    return {
+      operator_id: r.operator_id,
+      status: presence.status,
+      last_signal_at: presence.lastSignalAt,
+      offline_reason: presence.offlineReason,
+      revision: Number(r.revision ?? 0),
+      registered_name: r.operators?.registered_name ?? "Operador",
+      username: r.operators?.username ?? null,
+      unit_id: r.operators?.unit_id ?? r.operators?.units?.id ?? null,
+      unit_name: r.operators?.units?.name ?? null,
+      unit_city: r.operators?.units?.city ?? null,
+      unit_state: r.operators?.units?.state ?? null,
+      unit_label: r.operators?.units?.name
+        ? unitLabel({ name: r.operators.units.name, city: r.operators.units.city, state: r.operators.units.state })
+        : null,
+      effective_at: r.effective_at ?? r.updated_at ?? null,
+      call_started_at: r.call_started_at ?? null,
+      block_count_today: 0,
+    };
+  });
 
   const blockActivity = await fetchBlockActivity(rows.map((row) => row.operator_id));
   for (const row of rows) {
@@ -163,13 +153,7 @@ export async function fetchOperatorStates(): Promise<OperatorStatesResult> {
     row.block_count_today = activity?.count ?? 0;
   }
 
-  const groups: StatusGroup[] = STATUS_ORDER.map((s) => ({
-    status: s,
-    label: statusLabel(s),
-    count: rows.filter((r) => r.status === s).length,
-  }));
-
-  return { groups, rows, total: rows.length };
+  return rows;
 }
 
 type BlockActivity = {
@@ -308,8 +292,6 @@ export async function recoverStuckOperatorCall(
 
 export type OverviewCounts = {
   operators: number;
-  operatorsOnline: number;
-  activeSessions: number;
   sessionsEndedToday: number;
   pendingFeedback: number;
   pendingPlaylists: number | null; // null = estrutura de aprovação indisponível
@@ -347,8 +329,6 @@ export async function fetchOverviewCounts(statisticsSince?: string, unitId?: str
   const counts = (data ?? {}) as Record<string, unknown>;
   return {
     operators: Number(counts.operators ?? 0),
-    operatorsOnline: Number(counts.operatorsOnline ?? 0),
-    activeSessions: Number(counts.activeSessions ?? 0),
     sessionsEndedToday: Number(counts.sessionsEndedToday ?? 0),
     pendingFeedback: Number(counts.pendingFeedback ?? 0),
     pendingPlaylists: counts.pendingPlaylists == null ? null : Number(counts.pendingPlaylists),
@@ -380,19 +360,18 @@ export async function fetchOverviewActionCenter(unitId?: string): Promise<Overvi
     feedbackQuery = feedbackQuery.eq("unit_id", unitId);
   }
 
-  const [playlistResult, feedbackResult, integrationResult] = await Promise.all([
+  const [playlistResult, feedbackResult, integration] = await Promise.all([
     playlistQuery.maybeSingle(),
     feedbackQuery.maybeSingle(),
-    supabase.rpc("admin_integration_status"),
+    getOperationalHealth(),
   ]);
 
-  const error = playlistResult.error ?? feedbackResult.error ?? integrationResult.error;
+  const error = playlistResult.error ?? feedbackResult.error;
   if (error) throw error;
 
   const playlist = playlistResult.data as any;
   const feedback = feedbackResult.data as any;
-  const integration = (integrationResult.data ?? {}) as any;
-  const imports = integration.imports ?? {};
+  const imports = integration?.imports;
   const contextLabel = (units: any) =>
     units?.name
       ? unitLabel({ name: units.name, city: units.city, state: units.state })
@@ -420,10 +399,10 @@ export async function fetchOverviewActionCenter(unitId?: string): Promise<Overvi
         }
       : null,
     imports: {
-      queued: Number(imports.queued ?? 0),
-      running: Number(imports.running ?? 0),
-      with_errors: Number(imports.with_errors ?? 0),
-      last_activity_at: imports.last_activity_at ?? null,
+      queued: Number(imports?.queued ?? 0),
+      running: Number(imports?.running ?? 0),
+      with_errors: Number(imports?.with_errors ?? 0),
+      last_activity_at: imports?.last_activity_at ?? null,
     },
   };
 }
@@ -452,10 +431,11 @@ const ENTITY_PT: Record<string, string> = {
   devices: "um dispositivo",
 };
 
-function formatAudit(action: string, entity: string | null): string {
-  const verb = AUDIT_VERB[action?.toLowerCase()] ?? "alterou";
-  const ent = ENTITY_PT[(entity ?? "").toLowerCase()] ?? "um registro";
-  return `${verb} ${ent}`;
+/** Ações genéricas viram frase ("atualizou um condomínio"); as demais usam o mesmo nome da Auditoria. */
+function formatAudit(who: string, action: string, entity: string | null): string {
+  const verb = AUDIT_VERB[action?.toLowerCase()];
+  if (!verb) return `${actionLabel(action)} por ${who}`;
+  return `${who} ${verb} ${ENTITY_PT[(entity ?? "").toLowerCase()] ?? "um registro"}`;
 }
 
 const FEEDBACK_TYPE_PT: Record<string, string> = {
@@ -532,7 +512,7 @@ export async function fetchRecentActivity(sinceAt: string, untilAt: string, unit
     items.push({
       id: `audit-${a.id}`,
       kind: "audit",
-      title: `${who} ${formatAudit(a.action, a.entity_type)}`,
+      title: formatAudit(who, a.action, a.entity_type),
       detail: null,
       occurred_at: a.occurred_at,
     });
@@ -618,7 +598,10 @@ export async function fetchDailySummary(sinceAt: string, untilAt: string, unitId
     countSince("feedback", "created_at", sinceAt, untilAt, directUnit),
     countSince("operator_status_history", "occurred_at", sinceAt, untilAt, (q) => operatorUnit(q.eq("to_status", "idle")), "id, operators!inner(unit_id)"),
     countSince("challenge_logs", "answered_at", sinceAt, untilAt, operatorUnit, "id, operators!inner(unit_id)"),
-    countSince("download_jobs", "last_error_at", sinceAt, untilAt, (q) => playlistUnit(q.eq("status", "error")), "id, playlists!inner(unit_id)"),
+    countSince("download_jobs", "last_error_at", sinceAt, untilAt, (q) => playlistUnit(
+      // Mesmo critério de "Ver falhas": falha parcial conta, revisão recomendada não.
+      q.in("status", ["error", "partial"]).or("error_code.is.null,error_code.neq.REVIEW_RECOMMENDED"),
+    ), "id, playlists!inner(unit_id)"),
   ]);
 
   return [
@@ -627,6 +610,6 @@ export async function fetchDailySummary(sinceAt: string, untilAt: string, unitId
     { label: "Feedbacks recebidos", value: feedbackToday },
     { label: "Entradas em ociosidade", value: idleToday },
     { label: "Desafios respondidos", value: challengesToday },
-    { label: "Falhas de importação", value: failures },
+    { label: "Importações com falha", value: failures },
   ];
 }
