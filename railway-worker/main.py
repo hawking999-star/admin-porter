@@ -30,7 +30,8 @@ from difflib import SequenceMatcher
 import boto3
 from botocore.config import Config as BotoConfig
 from botocore.exceptions import ClientError
-from supabase import create_client
+import httpx
+from supabase import ClientOptions, create_client
 from yt_dlp import YoutubeDL
 
 from audio_pipeline import (
@@ -270,7 +271,29 @@ spotify_resolver = resolver_from_environment(
     cookie_file=YOUTUBE_COOKIEFILE or "",
 )
 
-supabase = create_client(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY)
+
+def create_database_client():
+    """Cliente do banco em HTTP/1.1.
+
+    O padrão da biblioteca multiplexa todas as threads em uma única conexão
+    HTTP/2, que não é segura entre threads: após cerca de 20 minutos ela caía com
+    ConnectionTerminated e derrubava a playlist inteira. Em HTTP/1.1 cada chamada
+    simultânea usa a própria conexão do pool.
+    """
+    return create_client(
+        SUPABASE_URL,
+        SUPABASE_SERVICE_ROLE_KEY,
+        options=ClientOptions(
+            httpx_client=httpx.Client(
+                transport=httpx.HTTPTransport(http1=True, http2=False, retries=2),
+                timeout=httpx.Timeout(120.0, connect=20.0),
+                follow_redirects=True,
+            )
+        ),
+    )
+
+
+supabase = create_database_client()
 
 SECRET_VALUES = (
     SUPABASE_SERVICE_ROLE_KEY,
@@ -368,7 +391,7 @@ def refresh_active_job_leases(client) -> list[str]:
 
 def heartbeat_loop() -> None:
     """Publica vida do Worker e saude do R2 mesmo durante downloads longos."""
-    heartbeat_client = create_client(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY)
+    heartbeat_client = create_database_client()
     next_r2_check_at = 0.0
     r2_status = "unknown"
     r2_checked_at: str | None = None
@@ -2518,7 +2541,7 @@ def refresh_storage_sizes(audit_client=None):
 
 def storage_audit_loop() -> None:
     """Executa a auditoria pesada em background e, por padrao, uma vez ao dia."""
-    audit_client = create_client(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY)
+    audit_client = create_database_client()
     time.sleep(STORAGE_AUDIT_START_DELAY_SECONDS)
     while True:
         try:
@@ -3681,6 +3704,22 @@ def process_job(job: dict):
     log(f"Job {job_id} finalizado: {final_status} ({completed} ok, {reused} reaproveitadas, {failed} falhas)")
 
 
+def job_advanced_since_claim(job: dict) -> bool:
+    """Indica se esta execução concluiu alguma faixa além das que já existiam."""
+    try:
+        rows = (
+            supabase.table("download_jobs")
+            .select("completed")
+            .eq("id", job["id"])
+            .limit(1)
+            .execute()
+            .data
+        )
+        return int(rows[0].get("completed") or 0) > int(job.get("completed") or 0)
+    except Exception:  # noqa: BLE001 - na dúvida, mantém o limite de tentativas
+        return False
+
+
 def fail_job(job: dict, exc: Exception):
     attempts = job.get("attempts") or 1
     code, friendly = classify_error(exc)
@@ -3701,6 +3740,12 @@ def fail_job(job: dict, exc: Exception):
                 f"{delay_seconds}s [{code}]."
             )
         return
+    # Playlist grande pode sofrer várias quedas curtas. Se houve avanço, a contagem
+    # recomeça; o limite de 3 vale para quedas seguidas sem nenhuma faixa nova.
+    restarted_count = {}
+    if code in DELAYED_TRANSIENT_JOB_CODES and job_advanced_since_claim(job):
+        attempts = 1
+        restarted_count = {"attempts": 1}
     if code in DELAYED_TRANSIENT_JOB_CODES and attempts < 3:
         retry_delay_seconds = 60 if attempts == 1 else 300
         next_attempt_at = (
@@ -3709,6 +3754,7 @@ def fail_job(job: dict, exc: Exception):
         ).isoformat()
         update_job(
             job["id"],
+            **restarted_count,
             status="queued",
             next_attempt_at=next_attempt_at,
             started_at=None,
