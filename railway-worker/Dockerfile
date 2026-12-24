@@ -1,6 +1,6 @@
 FROM denoland/deno:bin-2.9.6 AS deno
 
-FROM python:3.12-slim
+FROM python:3.13-slim
 
 # ffmpeg normaliza e converte todo áudio para Ogg Opus; Deno resolve os desafios JavaScript que o
 # yt-dlp exige para expor todos os formatos do YouTube.
