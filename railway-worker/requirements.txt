@@ -5,4 +5,4 @@ redis==8.1.0
 boto3==1.43.100
 supabase==2.31.0
 # Plugin de PO token (só age se POT_PROVIDER_BASE_URL estiver setado + provedor no ar).
-bgutil-ytdlp-pot-provider==2.0.0
+bgutil-ytdlp-pot-provider==2.0.2
